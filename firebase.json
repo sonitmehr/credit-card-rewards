@@ -1,0 +1,23 @@
+{
+  "functions": [
+    {
+      "source": "web",
+      "codebase": "credit-card-rewards",
+      "runtime": "python313",
+      "ignore": ["venv", "__pycache__", "uploads", "README.md", "*.local", "firebase-debug.log", "firebase-debug.*.log"]
+    }
+  ],
+  "hosting": {
+    "public": "public",
+    "ignore": ["**/.*"],
+    "redirects": [
+      { "source": "/", "destination": "/credit-card-rewards", "type": 302 }
+    ],
+    "rewrites": [
+      {
+        "source": "/credit-card-rewards{,/**}",
+        "function": { "functionId": "credit_card_rewards", "region": "asia-east1" }
+      }
+    ]
+  }
+}
