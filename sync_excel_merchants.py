@@ -118,14 +118,15 @@ def parse_merchants_from_excel(excel_path, sheet_name="SBI Cashback"):
         merchant_name = str(raw_name).strip()
         mode = map_cashback_to_mode(raw_cb)
 
-        if not mode:
+        # Names like "-" or "w" would match almost every merchant, so skip them too
+        if not mode or sum(ch.isalnum() for ch in merchant_name) < 3:
             skipped_unmapped += 1
             continue
 
         # If duplicate in Excel, later row overwrites or keeps last confirmed
         excel_merchants[merchant_name] = mode
 
-    print(f"📊 Extracted {len(excel_merchants)} valid unique merchants from Excel (Skipped {skipped_unmapped} without valid mode)")
+    print(f"📊 Extracted {len(excel_merchants)} valid unique merchants from Excel (Skipped {skipped_unmapped} without a valid name or mode)")
     return excel_merchants
 
 
@@ -170,12 +171,19 @@ def sync_with_mongodb(excel_merchants):
         if p_name and p_mode:
             pending_approvals.setdefault(p_name.lower(), set()).add(p_mode)
 
+    # Changes an admin already rejected, so they are not proposed again every week
+    rejected = {
+        (doc.get("merchant_name", "").strip().lower(), doc.get("mode", "").strip().upper())
+        for doc in admin_col.find({"status": "rejected"})
+    }
+
     print(f"📦 Existing in DB: {len(existing_merchants)} approved merchants | {len(pending_approvals)} pending merchants with approvals")
 
     new_submissions = []
     update_submissions = []
     skipped_identical = 0
     skipped_already_pending = 0
+    skipped_rejected = 0
 
     from datetime import timezone
     now = datetime.now(timezone.utc)
@@ -186,6 +194,10 @@ def sync_with_mongodb(excel_merchants):
         # Check if already pending approval with exact same mode
         if key in pending_approvals and mode in pending_approvals[key]:
             skipped_already_pending += 1
+            continue
+
+        if (key, mode) in rejected:
+            skipped_rejected += 1
             continue
 
         # Case 1: Merchant not in DB yet -> New Merchant
@@ -223,6 +235,7 @@ def sync_with_mongodb(excel_merchants):
     print(f"  • Total Valid Merchants in Excel: {len(excel_merchants)}")
     print(f"  • Identical to DB (Up to Date):  {skipped_identical}")
     print(f"  • Already Pending in Approvals:  {skipped_already_pending}")
+    print(f"  • Rejected Before by Admin:      {skipped_rejected}")
     print(f"  • New Merchants to Submit:       {len(new_submissions)}")
     print(f"  • Mode Updates to Submit:        {len(update_submissions)}")
     print("=" * 55)

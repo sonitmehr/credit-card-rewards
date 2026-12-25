@@ -33,10 +33,13 @@ MONGODB_URI = os.environ.get("MONGODB_URI", "").strip()
 DATABASE_NAME = (os.environ.get("DATABASE_NAME") or "sbi_cashback_tracking").strip()
 ADMIN_COLLECTION = (os.environ.get("ADMIN_COLLECTION") or "admin_approvals").strip()
 
+# Rejections of the weekly Excel sync are kept, because the sync checks them to avoid proposing the same change again
+REMOVABLE = {"status": "rejected", "submitted_by": {"$ne": "weekly-excel-sync"}}
+
 
 def cleanup_rejected_approvals():
     """
-    Finds and deletes all approval records with status 'rejected'.
+    Finds and deletes rejected approval records, except those from the weekly Excel sync.
     """
     if not MONGODB_URI:
         raise ValueError("MONGODB_URI environment variable is missing!")
@@ -56,7 +59,7 @@ def cleanup_rejected_approvals():
 
     # Count before deletion
     total_before = admin_col.count_documents({})
-    rejected_count = admin_col.count_documents({"status": "rejected"})
+    rejected_count = admin_col.count_documents(REMOVABLE)
     pending_count = admin_col.count_documents({"status": "pending"})
     approved_count = admin_col.count_documents({"status": "approved"})
 
@@ -65,15 +68,15 @@ def cleanup_rejected_approvals():
     print(f"  • Total Approval Records: {total_before}")
     print(f"  • Pending Approvals:      {pending_count}")
     print(f"  • Approved Approvals:     {approved_count}")
-    print(f"  • Rejected Approvals:     {rejected_count}")
+    print(f"  • Rejected (removable):   {rejected_count}")
     print("=" * 55)
 
     if rejected_count == 0:
-        print("\n✨ No rejected records found. Database is already clean!")
+        print("\n✨ No removable records found. Database is already clean!")
         return 0
 
     print(f"\n🗑️ Deleting {rejected_count} rejected record(s)...")
-    delete_result = admin_col.delete_many({"status": "rejected"})
+    delete_result = admin_col.delete_many(REMOVABLE)
     deleted_count = delete_result.deleted_count
 
     print(f"✅ Successfully deleted {deleted_count} rejected record(s).")

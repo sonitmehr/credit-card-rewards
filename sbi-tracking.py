@@ -6,8 +6,6 @@ import csv
 from helper import resolve_mode_from_csv
 from raw_data.february_2026 import raw_input_json as input_json
 
-YEAR = "2026"
-
 # ---- Load JSON ----
 data = json.loads(input_json)
 
@@ -16,7 +14,8 @@ cashback = data["cashback"]
 
 # ---- Month from first transaction ----
 first_date = entries[0]["date"]          # "01 Feb 26"
-_, month_label, _ = first_date.split()
+_, month_label, year_label = first_date.split()
+YEAR = f"20{year_label[-2:]}"
 MONTH_LABEL = month_label
 
 # ---- Timestamped filename ----
@@ -81,7 +80,7 @@ for entry in entries:
         merchant_mode_map=merchants_map
     )
 
-    date = f"{YEAR}-{month_map[month]}-{day}"
+    date = f"20{year[-2:]}-{month_map[month]}-{day}"
 
     # Credit -> negative
     if txn_type == "C":
