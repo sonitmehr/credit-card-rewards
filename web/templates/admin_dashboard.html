@@ -632,6 +632,9 @@
     </div>
 
     <script>
+        // Path the app is served under, e.g. /credit-card-rewards. Empty at the site root.
+        const BASE = {{ request.script_root|tojson }};
+
         // State Management
         let currentPage = 1;
         let pageSize = 50; // default 50 rows per page
@@ -915,7 +918,7 @@
             );
 
             try {
-                const response = await fetch('/admin/bulk-action', {
+                const response = await fetch(BASE + '/admin/bulk-action', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ ids, action })
@@ -942,7 +945,7 @@
             );
 
             try {
-                const response = await fetch(`/admin/${action}/${approvalId}`);
+                const response = await fetch(`${BASE}/admin/${action}/${approvalId}`, { method: 'POST' });
                 const result = await response.json();
                 
                 if (result.success) {

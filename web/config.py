@@ -20,7 +20,8 @@ MERCHANTS_COLLECTION = (os.environ.get("MERCHANTS_COLLECTION") or "merchants").s
 ADMIN_COLLECTION = (os.environ.get("ADMIN_COLLECTION") or "admin_approvals").strip()
 
 # Admin Configuration
-DEFAULT_ADMIN_PASSWORD = (os.environ.get("ADMIN_PASSWORD") or "REMOVED").strip()
+# No default on purpose: admin login stays off until this is set
+ADMIN_PASSWORD = (os.environ.get("ADMIN_PASSWORD") or "").strip()
 
 # MongoDB Client with connection settings
 client = None

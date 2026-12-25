@@ -4,21 +4,29 @@ import csv
 import os
 
 
-def read_pdf_as_string(pdf_path, password=None):
+# Entries with fewer letters or digits than this (such as "-") would match almost any merchant
+MIN_PATTERN_CHARS = 3
+
+
+def is_usable_pattern(name):
+    return sum(ch.isalnum() for ch in name) >= MIN_PATTERN_CHARS
+
+
+def read_pdf_as_string(pdf_file, password=None):
     """
-    Read PDF file and return text as a single string.
+    Read a PDF (path or file object) and return text as a single string.
     Supports password-protected PDFs.
     """
     text = ""
     try:
         if password:
-            with pdfplumber.open(pdf_path, password=password) as pdf:
+            with pdfplumber.open(pdf_file, password=password) as pdf:
                 for page in pdf.pages:
-                    text += page.extract_text()
+                    text += (page.extract_text() or "") + "\n"
         else:
-            with pdfplumber.open(pdf_path) as pdf:
+            with pdfplumber.open(pdf_file) as pdf:
                 for page in pdf.pages:
-                    text += page.extract_text()
+                    text += (page.extract_text() or "") + "\n"
     except Exception as e:
         raise Exception(f"Failed to open PDF: {str(e)}")
     return text
@@ -27,11 +35,15 @@ def read_pdf_as_string(pdf_path, password=None):
 def resolve_mode_from_csv(merchant_name, current_mode, merchant_mode_map):
     """
     Returns updated mode based on CSV mapping.
+    The longest matching entry wins, so a specific merchant beats a shorter, more general one.
     """
+    name = merchant_name.lower()
+    best_entry, best_mode = "", current_mode
     for csv_merchant, csv_mode in merchant_mode_map.items():
-        if csv_merchant.lower() in merchant_name.lower():
-            return csv_mode
-    return current_mode
+        entry = csv_merchant.lower()
+        if len(entry) > len(best_entry) and entry in name and is_usable_pattern(entry):
+            best_entry, best_mode = entry, csv_mode
+    return best_mode
 
 
 def parse_statement(text):
@@ -105,6 +117,11 @@ def parse_statement(text):
         name = match.group(2).strip()
         amount = match.group(3).replace(",", "")
         ttype = match.group(4)
+
+        # A date just before the row (such as the statement date) gets matched first,
+        # which leaves the real transaction date at the start of the name
+        while own_date := re.match(r'(\d{2}\s\w{3}\s\d{2})\s+(.+)', name):
+            date, name = own_date.groups()
 
         # Clean up merchant name - remove EMI indicators and other suffixes
         name = re.sub(r'\s*\(?\s*Pay\s+in\s+EMI[s]?\s*\)?', '', name, flags=re.IGNORECASE)

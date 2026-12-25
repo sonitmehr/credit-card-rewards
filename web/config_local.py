@@ -11,7 +11,7 @@ MERCHANTS_COLLECTION = os.environ.get("MERCHANTS_COLLECTION", "merchants")
 ADMIN_COLLECTION = os.environ.get("ADMIN_COLLECTION", "admin_approvals")
 
 # Admin Configuration
-DEFAULT_ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "REMOVED")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 
 def get_mongodb_client():
     """Get MongoDB client with fallback to local instance"""

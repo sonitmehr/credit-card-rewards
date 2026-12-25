@@ -1,18 +1,18 @@
 from flask import Flask, request, jsonify, render_template, send_file, session, redirect, url_for
-import json
+import hmac
 import os
 import csv
 import logging
+import secrets
 from datetime import datetime
 from openpyxl import Workbook
 from openpyxl.worksheet.table import Table, TableStyleInfo
-from werkzeug.utils import secure_filename
 from io import BytesIO
-from helpers.utils import read_pdf_as_string, resolve_mode_from_csv, parse_statement, load_merchants_csv, get_mode_for_merchant, convert_display_mode_to_internal
+from helpers.utils import read_pdf_as_string, resolve_mode_from_csv, parse_statement, load_merchants_csv, get_mode_for_merchant, convert_display_mode_to_internal, is_usable_pattern
 try:
     from config import (
         get_merchants_from_db, save_merchant_for_approval, get_pending_approvals,
-        approve_merchant, reject_merchant, initialize_merchants_from_csv, DEFAULT_ADMIN_PASSWORD
+        approve_merchant, reject_merchant, initialize_merchants_from_csv, ADMIN_PASSWORD
     )
     print("Using cloud MongoDB configuration")
 except Exception as e:
@@ -20,7 +20,7 @@ except Exception as e:
     print("Falling back to local MongoDB configuration")
     from config_local import (
         get_merchants_from_db, save_merchant_for_approval, get_pending_approvals,
-        approve_merchant, reject_merchant, initialize_merchants_from_csv, DEFAULT_ADMIN_PASSWORD
+        approve_merchant, reject_merchant, initialize_merchants_from_csv, ADMIN_PASSWORD
     )
 
 # Configure logging
@@ -37,16 +37,50 @@ except ImportError:
     pass
 
 app = Flask(__name__)
-app.secret_key = os.environ.get('SECRET_KEY', 'REMOVED')
+app.secret_key = os.environ.get('SECRET_KEY', '').strip()
+if not app.secret_key:
+    app.secret_key = secrets.token_hex(32)
+    logger.warning('SECRET_KEY is not set, so admins are logged out whenever the app restarts')
+
+# Path the app is served under, e.g. /credit-card-rewards. Empty means the site root.
+URL_PREFIX = os.environ.get('URL_PREFIX', '').strip().strip('/')
+URL_PREFIX = f'/{URL_PREFIX}' if URL_PREFIX else ''
+
+# True on Google Cloud and Render, where the site is always HTTPS
+IS_HOSTED = bool(os.environ.get('K_SERVICE') or os.environ.get('RENDER')) and not os.environ.get('FUNCTIONS_EMULATOR')
 
 # Configuration
-UPLOAD_FOLDER = 'uploads'
 ALLOWED_EXTENSIONS = {'pdf'}
-app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
-app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
+VALID_MODES = {'ON', 'OFF', 'NO'}
+MAX_CHANGES_PER_REQUEST = 200
+MAX_MERCHANT_NAME_LENGTH = 120
+app.config.update(
+    MAX_CONTENT_LENGTH=16 * 1024 * 1024,  # 16MB max file size
+    SESSION_COOKIE_NAME='__session',  # Firebase Hosting drops every other cookie
+    SESSION_COOKIE_PATH=URL_PREFIX or '/',
+    SESSION_COOKIE_SAMESITE='Lax',
+    SESSION_COOKIE_SECURE=IS_HOSTED,
+)
 
-# Create upload directory if it doesn't exist
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
+class PrefixMiddleware:
+    """
+    Serves the app under URL_PREFIX, so routes can be written as if at the site root.
+    """
+    def __init__(self, wsgi_app, prefix):
+        self.wsgi_app = wsgi_app
+        self.prefix = prefix
+
+    def __call__(self, environ, start_response):
+        path = environ.get('PATH_INFO', '')
+        if path == self.prefix or path.startswith(self.prefix + '/'):
+            environ['SCRIPT_NAME'] = environ.get('SCRIPT_NAME', '') + self.prefix
+            environ['PATH_INFO'] = path[len(self.prefix):] or '/'
+        return self.wsgi_app(environ, start_response)
+
+
+if URL_PREFIX:
+    app.wsgi_app = PrefixMiddleware(app.wsgi_app, URL_PREFIX)
 
 # Initialize merchants from CSV to MongoDB (one-time setup)
 merchants_csv_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'merchants.csv')
@@ -152,41 +186,17 @@ def upload_file():
         return jsonify({'error': 'No selected file'}), 400
     
     if file and allowed_file(file.filename):
-        filename = secure_filename(file.filename)
-        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-        file.save(filepath)
-        
         try:
-            # Parse the PDF with password if provided
-            pdf_text = read_pdf_as_string(filepath, password)
-            
-            # Log raw PDF text
-            print(f"\n{'='*80}")
-            print(f"Raw PDF text:")
-            print(f"{'='*80}")
-            print(pdf_text)
-            print(f"{'='*80}\n")
-            
+            # Parse in memory, with password if provided, so statements never touch the disk or the logs
+            pdf_text = read_pdf_as_string(BytesIO(file.read()), password)
             parsed_data = parse_statement(pdf_text)
-            
-            # Log parsed data
-            print(f"\n{'='*80}")
-            print(f"Parsed PDF data:")
-            print(f"{'='*80}")
-            print(json.dumps(parsed_data, indent=2))
-            print(f"{'='*80}\n")
-            
-            # Clean up uploaded file
-            os.remove(filepath)
+            logger.info('Parsed a statement with %d transactions', len(parsed_data['Transactions Details']))
             
             return jsonify({
                 'success': True,
                 'data': parsed_data
             })
         except Exception as e:
-            # Clean up uploaded file on error
-            if os.path.exists(filepath):
-                os.remove(filepath)
             return jsonify({'error': f'Error parsing PDF: {str(e)}'}), 500
     
     return jsonify({'error': 'Invalid file type. Please upload a PDF.'}), 400
@@ -214,7 +224,6 @@ def generate_excel():
         else:
             month_label = 'Unknown'
         
-        YEAR = "2026"
         SHEET_NAME = "Transactions"
         
         headers = [
@@ -249,7 +258,7 @@ def generate_excel():
             parts = txn_date.split()
             if len(parts) >= 3:
                 day, month, year = parts[0], parts[1], parts[2]
-                date = f"{YEAR}-{month_map.get(month, '01')}-{day}"
+                date = f"20{year[-2:]}-{month_map.get(month, '01')}-{day}"
             else:
                 date = txn_date
             
@@ -400,23 +409,33 @@ def save_merchant_changes():
     Save merchant changes for admin approval.
     """
     try:
-        data = request.get_json()
-        changes = data.get('changes', [])
+        data = request.get_json(silent=True)
+        changes = data.get('changes') if isinstance(data, dict) else None
+        if not isinstance(changes, list) or len(changes) > MAX_CHANGES_PER_REQUEST:
+            return jsonify({'error': 'Invalid request'}), 400
         user_ip = request.remote_addr
         
-        saved_count = 0
+        # Anyone can call this, so only accept changes that make sense
+        valid_changes = []
         for change in changes:
-            merchant_name = change.get('merchant_name')
-            mode = change.get('mode')
-            action_type = change.get('action_type', 'new')
-            
-            if merchant_name and mode:
-                if save_merchant_for_approval(merchant_name, mode, action_type, user_ip):
-                    saved_count += 1
+            if not isinstance(change, dict):
+                continue
+            merchant_name = str(change.get('merchant_name') or '').strip()
+            mode = str(change.get('mode') or '').strip().upper()
+            action_type = 'update' if change.get('action_type') == 'update' else 'new'
+            if is_usable_pattern(merchant_name) and len(merchant_name) <= MAX_MERCHANT_NAME_LENGTH and mode in VALID_MODES:
+                valid_changes.append((merchant_name, mode, action_type))
+        if not valid_changes:
+            return jsonify({'error': 'No valid merchant changes to save'}), 400
         
+        saved_count = sum(save_merchant_for_approval(*change, user_ip) for change in valid_changes)
+        if saved_count == 0:
+            return jsonify({'error': 'The merchant database is unavailable, so nothing was saved. Please try again later.'}), 503
+        
+        skipped = len(changes) - saved_count
         return jsonify({
             'success': True,
-            'message': f'{saved_count} merchant changes saved for admin approval'
+            'message': f'{saved_count} merchant changes saved for admin approval' + (f' ({skipped} could not be saved)' if skipped else '')
         })
     
     except Exception as e:
@@ -438,8 +457,10 @@ def admin_authenticate():
     """
     Authenticate admin user.
     """
-    password = request.form.get('password')
-    if password == DEFAULT_ADMIN_PASSWORD:
+    if not ADMIN_PASSWORD:
+        return render_template('admin_login.html', error='Admin login is off because ADMIN_PASSWORD is not set on the server'), 503
+    password = request.form.get('password') or ''
+    if hmac.compare_digest(password.encode(), ADMIN_PASSWORD.encode()):
         session['admin_logged_in'] = True
         return redirect(url_for('admin_dashboard'))
     else:
@@ -458,13 +479,13 @@ def admin_dashboard():
     return render_template('admin_dashboard.html', approvals=pending_approvals)
 
 
-@app.route('/admin/approve/<approval_id>')
+@app.route('/admin/approve/<approval_id>', methods=['POST'])
 def admin_approve(approval_id):
     """
     Approve a merchant change.
     """
     if 'admin_logged_in' not in session:
-        return redirect(url_for('admin_login'))
+        return jsonify({'error': 'Unauthorized'}), 401
     
     from bson import ObjectId
     if approve_merchant(ObjectId(approval_id)):
@@ -476,13 +497,13 @@ def admin_approve(approval_id):
         return jsonify({'error': 'Failed to approve merchant'}), 500
 
 
-@app.route('/admin/reject/<approval_id>')
+@app.route('/admin/reject/<approval_id>', methods=['POST'])
 def admin_reject(approval_id):
     """
     Reject a merchant change.
     """
     if 'admin_logged_in' not in session:
-        return redirect(url_for('admin_login'))
+        return jsonify({'error': 'Unauthorized'}), 401
     
     from bson import ObjectId
     if reject_merchant(ObjectId(approval_id)):

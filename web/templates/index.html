@@ -1301,6 +1301,15 @@
     </div>
 
     <script>
+        // Path the app is served under, e.g. /credit-card-rewards. Empty at the site root.
+        const BASE = {{ request.script_root|tojson }};
+
+        // Merchant names come from the public, so escape them before putting them into HTML
+        const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+        function escapeHtml(value) {
+            return String(value ?? '').replace(/[&<>"']/g, ch => HTML_ESCAPES[ch]);
+        }
+
         const uploadArea = document.getElementById('uploadArea');
         const fileInput = document.getElementById('fileInput');
         const parseBtn = document.getElementById('parseBtn');
@@ -1314,9 +1323,27 @@
         let doneByOptions = ['User'];
         let merchantsMap = {};
         const modeOptions = ['Online', 'Offline', 'Not Eligible'];
+        const MODE_LABELS = { ON: 'Online', OFF: 'Offline', NO: 'Not Eligible' };
+
+        // The longest matching entry wins, so a specific merchant beats a shorter, more general one.
+        // Entries with fewer than 3 letters or digits (such as "-") would match almost anything, so skip them.
+        // Keep in step with resolve_mode_from_csv in helpers/utils.py.
+        function findMerchantMode(merchantName) {
+            const name = merchantName.toLowerCase();
+            let bestLength = 0;
+            let bestMode = null;
+            for (const [merchant, mode] of Object.entries(merchantsMap)) {
+                const entry = merchant.toLowerCase();
+                if (entry.length > bestLength && name.includes(entry) && (entry.match(/[\p{L}\p{N}]/gu) || []).length >= 3) {
+                    bestLength = entry.length;
+                    bestMode = mode;
+                }
+            }
+            return bestMode;
+        }
 
         // Fetch merchants map on page load
-        fetch('/get-merchants-map')
+        fetch(BASE + '/get-merchants-map')
             .then(response => response.json())
             .then(data => {
                 merchantsMap = data.merchants_map;
@@ -1362,7 +1389,7 @@
             }
 
             selectedFile = file;
-            fileInfo.innerHTML = `✅ Selected: ${file.name} (${formatFileSize(file.size)})`;
+            fileInfo.innerHTML = `✅ Selected: ${escapeHtml(file.name)} (${formatFileSize(file.size)})`;
             fileInfo.classList.add('show');
             parseBtn.disabled = false;
             error.classList.remove('show');
@@ -1388,7 +1415,7 @@
             error.classList.remove('show');
 
             try {
-                const response = await fetch('/upload', {
+                const response = await fetch(BASE + '/upload', {
                     method: 'POST',
                     body: formData
                 });
@@ -1399,10 +1426,10 @@
                     parsedData = result.data;
                     displayResults(result.data);
                 } else {
-                    showError(result.error || 'Failed to parse PDF');
+                    showError(escapeHtml(result.error || 'Failed to parse PDF'));
                 }
             } catch (err) {
-                showError('Error uploading file: ' + err.message);
+                showError('Error uploading file: ' + escapeHtml(err.message));
             } finally {
                 loading.classList.remove('show');
             }
@@ -1429,7 +1456,7 @@
                     card.className = 'summary-card';
                     card.innerHTML = `
                         <label>${field.label}</label>
-                        <div class="value">${data[field.key]}</div>
+                        <div class="value">${escapeHtml(data[field.key])}</div>
                     `;
                     summaryCards.appendChild(card);
                 }
@@ -1447,21 +1474,13 @@
                     
                     const savedDoneBy = savedSelections ? savedSelections[index]?.done_by : null;
                     const dropdownOptions = doneByOptions.map(opt => 
-                        `<option value="${opt}" ${opt === savedDoneBy ? 'selected' : ''}>${opt}</option>`
+                        `<option value="${escapeHtml(opt)}" ${opt === savedDoneBy ? 'selected' : ''}>${escapeHtml(opt)}</option>`
                     ).join('');
                     
                     // Prefill mode: use saved selection first, then merchant map, then empty
                     let prefilledMode = savedSelections ? (savedSelections[index]?.mode || '') : '';
                     if (!prefilledMode) {
-                        const merchantName = txn['Transaction Name'].toLowerCase();
-                        for (const [merchant, mode] of Object.entries(merchantsMap)) {
-                            if (merchantName.includes(merchant.toLowerCase())) {
-                                if (mode === 'ON') prefilledMode = 'Online';
-                                else if (mode === 'OFF') prefilledMode = 'Offline';
-                                else if (mode === 'NO') prefilledMode = 'Not Eligible';
-                                break;
-                            }
-                        }
+                        prefilledMode = MODE_LABELS[findMerchantMode(txn['Transaction Name'])] || '';
                     }
                     
                     const modeOptionsHtml = modeOptions.map(opt => 
@@ -1469,8 +1488,8 @@
                     ).join('');
                     
                     row.innerHTML = `
-                        <td>${txn['Transaction date']}</td>
-                        <td>${txn['Transaction Name']}</td>
+                        <td>${escapeHtml(txn['Transaction date'])}</td>
+                        <td>${escapeHtml(txn['Transaction Name'])}</td>
                         <td>₹${parseFloat(txn.Amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
                         <td class="${typeClass}">${typeText}</td>
                         <td>
@@ -1515,7 +1534,7 @@
                 missingList.innerHTML = missingItems.map(item => `
                     <div class="missing-item-row">
                         <span class="item-num">Row #${item.index}</span>
-                        <span class="item-name">${item.merchant} <small style="color: #64748b;">(${item.date})</small></span>
+                        <span class="item-name">${escapeHtml(item.merchant)} <small style="color: #64748b;">(${escapeHtml(item.date)})</small></span>
                         <span class="item-amt">₹${parseFloat(item.amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
                     </div>
                 `).join('');
@@ -1582,13 +1601,7 @@
                 if (!internalMode) return;
 
                 // Find existing mode in merchantsMap
-                let existingMode = null;
-                for (const [m, mode] of Object.entries(merchantsMap)) {
-                    if (merchantName.toLowerCase().includes(m.toLowerCase()) || m.toLowerCase() === merchantName.toLowerCase()) {
-                        existingMode = mode;
-                        break;
-                    }
-                }
+                const existingMode = findMerchantMode(merchantName);
 
                 if (existingMode === null) {
                     seenMerchants.add(merchantName.toLowerCase());
@@ -1666,7 +1679,7 @@
                 tbody.innerHTML = changes.map((c, idx) => `
                     <tr>
                         <td style="font-weight: 600; color: #64748b;">${idx + 1}</td>
-                        <td><strong>${c.merchant_name}</strong></td>
+                        <td><strong>${escapeHtml(c.merchant_name)}</strong></td>
                         <td>
                             <span class="${c.action_type === 'new' ? 'badge-new' : 'badge-update'}">
                                 ${c.action_type === 'new' ? '🟢 New' : '🔵 Update'}
@@ -1674,7 +1687,7 @@
                         </td>
                         <td>
                             <div class="mode-transition">
-                                ${c.old_mode_display ? `<span class="mode-old">${c.old_mode_display}</span> <span class="mode-arrow">→</span>` : `<span class="mode-old" style="text-decoration: none; font-style: italic;">(New)</span> <span class="mode-arrow">→</span>`}
+                                ${c.old_mode_display ? `<span class="mode-old">${escapeHtml(c.old_mode_display)}</span> <span class="mode-arrow">→</span>` : `<span class="mode-old" style="text-decoration: none; font-style: italic;">(New)</span> <span class="mode-arrow">→</span>`}
                                 <span class="mode-new">${c.new_mode_display}</span>
                             </div>
                         </td>
@@ -1700,6 +1713,8 @@
 
             try {
                 const result = await saveMerchantChangesToDB();
+                // Closing the modal clears the callback, so keep it for the Excel step below
+                const afterUpload = pendingUploadCallback;
                 closeUploadConfirmModal();
 
                 // Show success toast
@@ -1720,8 +1735,8 @@
                 `;
                 successDiv.innerHTML = `
                     <strong>✅ Success!</strong><br>
-                    ${result?.message || 'Merchant changes submitted for admin approval.'}
-                    <br><small>Admin can review changes at <a href="/admin" target="_blank" style="color: #155724; font-weight: bold; text-decoration: underline;">/admin</a></small>
+                    ${escapeHtml(result?.message || 'Merchant changes submitted for admin approval.')}
+                    <br><small>Admin can review changes at <a href="${BASE}/admin" target="_blank" style="color: #155724; font-weight: bold; text-decoration: underline;">/admin</a></small>
                 `;
                 document.body.appendChild(successDiv);
 
@@ -1731,11 +1746,11 @@
                     }
                 }, 5000);
 
-                if (pendingUploadCallback) {
-                    await pendingUploadCallback();
+                if (afterUpload) {
+                    await afterUpload();
                 }
             } catch (error) {
-                showError('Error uploading to database: ' + error.message, 'Database Upload Failed');
+                showError('Error uploading to database: ' + escapeHtml(error.message), 'Database Upload Failed');
             } finally {
                 if (submitBtn) {
                     submitBtn.disabled = false;
@@ -1779,7 +1794,7 @@
                 const tag = document.createElement('div');
                 tag.className = 'option-tag';
                 tag.innerHTML = `
-                    ${option}
+                    ${escapeHtml(option)}
                     <button onclick="removeDropdownOption(${index})">&times;</button>
                 `;
                 optionsList.appendChild(tag);
@@ -1808,7 +1823,7 @@
 
         function updateAllDropdowns() {
             const dropdowns = document.querySelectorAll('.done-by-select');
-            const dropdownOptions = doneByOptions.map(opt => `<option value="${opt}">${opt}</option>`).join('');
+            const dropdownOptions = doneByOptions.map(opt => `<option value="${escapeHtml(opt)}">${escapeHtml(opt)}</option>`).join('');
 
             dropdowns.forEach(select => {
                 const currentValue = select.value;
@@ -1882,7 +1897,7 @@
             };
 
             try {
-                const response = await fetch('/generate-excel', {
+                const response = await fetch(BASE + '/generate-excel', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json'
@@ -1900,10 +1915,10 @@
                     URL.revokeObjectURL(url);
                 } else {
                     const errorData = await response.json();
-                    showError(errorData.error || 'Failed to generate Excel', 'Excel Generation Error');
+                    showError(escapeHtml(errorData.error || 'Failed to generate Excel'), 'Excel Generation Error');
                 }
             } catch (err) {
-                showError('Error generating Excel: ' + err.message, 'Excel Generation Error');
+                showError('Error generating Excel: ' + escapeHtml(err.message), 'Excel Generation Error');
             } finally {
                 isGeneratingExcel = false;
                 excelBtn.classList.remove('btn-loading');
@@ -1919,7 +1934,7 @@
             }
 
             try {
-                const response = await fetch('/save-merchant-changes', {
+                const response = await fetch(BASE + '/save-merchant-changes', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json'
@@ -1975,7 +1990,7 @@
                     parsedData = cleanData;
                     displayResults(cleanData, savedSelections);
                 } catch (err) {
-                    showError('Invalid JSON file: ' + err.message, 'JSON Parse Error');
+                    showError('Invalid JSON file: ' + escapeHtml(err.message), 'JSON Parse Error');
                 }
             };
             reader.readAsText(file);
@@ -2051,7 +2066,7 @@
 
         async function loadMerchantDirectory() {
             try {
-                const response = await fetch('/api/merchants/all');
+                const response = await fetch(BASE + '/api/merchants/all');
                 const data = await response.json();
 
                 if (data.success && Array.isArray(data.merchants)) {
@@ -2062,12 +2077,12 @@
                     applyDirFilters();
                 } else {
                     document.getElementById('dirTableBody').innerHTML = `
-                        <tr><td colspan="5" style="text-align: center; color: #ef4444; padding: 30px;">Failed to load merchants directory: ${data.error || 'Unknown error'}</td></tr>
+                        <tr><td colspan="5" style="text-align: center; color: #ef4444; padding: 30px;">Failed to load merchants directory: ${escapeHtml(data.error || 'Unknown error')}</td></tr>
                     `;
                 }
             } catch (err) {
                 document.getElementById('dirTableBody').innerHTML = `
-                    <tr><td colspan="5" style="text-align: center; color: #ef4444; padding: 30px;">Network error loading merchants: ${err.message}</td></tr>
+                    <tr><td colspan="5" style="text-align: center; color: #ef4444; padding: 30px;">Network error loading merchants: ${escapeHtml(err.message)}</td></tr>
                 `;
             }
         }
@@ -2157,16 +2172,15 @@
                     : `<span class="badge-status badge-status-pending">⏳ Pending Approval</span>`;
 
                 const pendingNote = m.has_pending_update
-                    ? `<br><small style="color: #b45309; font-size: 0.75rem;">(Pending Update: ${m.pending_mode})</small>`
+                    ? `<br><small style="color: #b45309; font-size: 0.75rem;">(Pending Update: ${escapeHtml(m.pending_mode)})</small>`
                     : '';
 
-                const safeName = m.name.replace(/'/g, "\\'").replace(/"/g, '&quot;');
                 const selectId = `dir-select-${globalIndex}`;
 
                 return `
                     <tr>
                         <td style="color: #64748b; font-weight: 600;">${globalIndex}</td>
-                        <td><strong>${m.name}</strong></td>
+                        <td><strong>${escapeHtml(m.name)}</strong></td>
                         <td>
                             <span class="badge-mode ${modeBadgeClass}">${modeText}</span>
                             ${pendingNote}
@@ -2179,7 +2193,7 @@
                                     <option value="Offline" ${modeUpper === 'OFF' ? 'selected' : ''}>Offline (1%)</option>
                                     <option value="Not Eligible" ${modeUpper === 'NO' ? 'selected' : ''}>Not Eligible (0%)</option>
                                 </select>
-                                <button class="btn-propose" onclick="proposeSingleMerchantChange('${safeName}', '${modeUpper}', '${selectId}')">
+                                <button class="btn-propose" onclick="proposeSingleMerchantChange(${globalIndex - 1}, '${selectId}')">
                                     ⚡ Propose
                                 </button>
                             </div>
@@ -2265,9 +2279,13 @@
             container.appendChild(lastBtn);
         }
 
-        async function proposeSingleMerchantChange(merchantName, currentMode, selectId) {
+        async function proposeSingleMerchantChange(index, selectId) {
             const select = document.getElementById(selectId);
-            if (!select) return;
+            const merchant = filteredDirMerchants[index];
+            if (!select || !merchant) return;
+
+            const merchantName = merchant.name;
+            const currentMode = (merchant.mode || '').toUpperCase();
 
             const selectedDisplayMode = select.value;
             const modeMap = { 'Online': 'ON', 'Offline': 'OFF', 'Not Eligible': 'NO' };
@@ -2283,7 +2301,7 @@
             }
 
             try {
-                const response = await fetch('/save-merchant-changes', {
+                const response = await fetch(BASE + '/save-merchant-changes', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -2306,12 +2324,12 @@
                     renderDirTable();
 
                     // Toast notification
-                    showSuccessToast(`✅ Modification for <strong>${merchantName}</strong> submitted for admin review!`);
+                    showSuccessToast(`✅ Modification for <strong>${escapeHtml(merchantName)}</strong> submitted for admin review!`);
                 } else {
-                    showError(result.error || 'Failed to submit modification', 'Submission Error');
+                    showError(escapeHtml(result.error || 'Failed to submit modification'), 'Submission Error');
                 }
             } catch (err) {
-                showError('Network error: ' + err.message, 'Submission Error');
+                showError('Network error: ' + escapeHtml(err.message), 'Submission Error');
             }
         }
 
@@ -2347,7 +2365,7 @@
             }
 
             try {
-                const response = await fetch('/save-merchant-changes', {
+                const response = await fetch(BASE + '/save-merchant-changes', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -2374,12 +2392,12 @@
                     if (countBadge) countBadge.textContent = allDirectoryMerchants.length;
 
                     applyDirFilters();
-                    showSuccessToast(`✅ New merchant <strong>${name}</strong> submitted for admin review!`);
+                    showSuccessToast(`✅ New merchant <strong>${escapeHtml(name)}</strong> submitted for admin review!`);
                 } else {
-                    showError(result.error || 'Failed to submit new merchant', 'Submission Error');
+                    showError(escapeHtml(result.error || 'Failed to submit new merchant'), 'Submission Error');
                 }
             } catch (err) {
-                showError('Network error: ' + err.message, 'Submission Error');
+                showError('Network error: ' + escapeHtml(err.message), 'Submission Error');
             } finally {
                 if (submitBtn) {
                     submitBtn.disabled = false;
