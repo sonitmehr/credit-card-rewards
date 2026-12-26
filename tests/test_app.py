@@ -7,6 +7,7 @@ import gzip
 import io
 import os
 import re
+import struct
 import sys
 
 import mongomock
@@ -21,7 +22,7 @@ sys.path[:0] = [os.path.join(ROOT, 'web'), ROOT]
 @pytest.fixture
 def load_app(monkeypatch):
     """Returns a function that starts a fresh copy of the app with the given settings."""
-    def load(database=True, prefix='', password='test-password'):
+    def load(database=True, prefix='', password='test-password', site_url=''):
         client = mongomock.MongoClient()
         monkeypatch.setattr(pymongo, 'MongoClient', lambda *args, **kwargs: client)
         monkeypatch.setenv('MONGODB_URI', 'mongodb://test.invalid' if database else '')
@@ -29,6 +30,7 @@ def load_app(monkeypatch):
         monkeypatch.setenv('ADMIN_PASSWORD', password)
         monkeypatch.setenv('SECRET_KEY', 'test-key')
         monkeypatch.setenv('URL_PREFIX', prefix)
+        monkeypatch.setenv('SITE_URL', site_url)
         for name in ('app', 'config', 'sync_excel_merchants', 'cleanup_db'):
             sys.modules.pop(name, None)
         import app
@@ -183,6 +185,30 @@ def test_works_under_a_path(load_app):
     assert login.headers['Set-Cookie'].startswith('__session=')
     assert 'Path=/credit-card-rewards' in login.headers['Set-Cookie']
     assert client.get('/credit-card-rewards/admin/dashboard').status_code == 200
+
+
+def test_free_addresses_forward_to_the_real_one(load_app):
+    app, _ = load_app(prefix='/credit-card-rewards', site_url='https://cards.example.com/credit-card-rewards')
+
+    def visit(host, path='', accept='text/html,*/*;q=0.8'):
+        response = app.app.test_client().get('/credit-card-rewards' + path, headers={'X-Forwarded-Host': host, 'Accept': accept})
+        return response.headers.get('Location') if response.status_code == 301 else response.status_code
+
+    assert visit('my-project.web.app') == 'https://cards.example.com/credit-card-rewards'
+    assert visit('my-project.firebaseapp.com', '/admin?from=mail') == 'https://cards.example.com/credit-card-rewards/admin?from=mail'
+    assert visit('cards.example.com') == 200  # forwarding from here would never end
+    assert visit('my-project--try-this-1a2b.web.app') == 200
+    assert visit('my-project.web.app', '/get-merchants-map', '*/*') == 200  # a page already open there keeps working
+
+
+def test_shared_links_show_a_picture(load_app):
+    app, _ = load_app(prefix='/credit-card-rewards', site_url='https://cards.example.com/credit-card-rewards')
+    client = app.app.test_client()
+    image = re.search(r'<meta property="og:image" content="([^"]+)">', client.get('/credit-card-rewards').text)[1]
+    assert image.startswith('https://cards.example.com/credit-card-rewards/static/preview.png?v=')
+    picture = client.get(image.removeprefix('https://cards.example.com')).data
+    assert struct.unpack('>II', picture[16:24]) == (1200, 630)  # the size we tell other sites
+    assert 'og:image' not in load_app()[0].app.test_client().get('/').text  # no address to give when run locally
 
 
 def test_page_files_can_be_cached_because_their_address_changes_with_them(load_app):

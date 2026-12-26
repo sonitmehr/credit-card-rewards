@@ -33,7 +33,7 @@ Open http://localhost:5000. Without `MONGODB_URI`, the app uses the merchants in
 |---|---|---|
 | `static/data/mcc-codes.json` | 669 MCCs, what each one covers, and extra search words | [greggles/mcc-codes](https://github.com/greggles/mcc-codes) (public domain), corrected against [Visa's manual](https://usa.visa.com/dam/VCOM/download/merchants/visa-merchant-data-standards-manual.pdf) and reworded |
 | `static/data/sbi-cashback.json` | The card's rates, limits and excluded MCCs | SBI Card's [terms](https://www.sbicard.com/sbi-card-en/assets/docs/pdf/ekit-tncs/cashback-tnc-ekit.pdf) and [April 2026 changes](https://www.sbicard.com/sbi-card-en/assets/docs/pdf/cashback-revised.pdf) |
-| `data/merchant_mccs.csv` | MCCs reported for specific merchants | Comments in the shared Excel workbook |
+| `data/merchant_mccs.csv` | MCCs reported for specific merchants | Comments cardholders left in the shared spreadsheet |
 
 Approved merchants, and the MCCs approved with them, are in MongoDB.
 
@@ -50,6 +50,7 @@ Set these in `.env` locally, or in the hosting provider's settings. Never commit
 | `ADMIN_PASSWORD` | Password for `/admin`. Admin login stays off until this is set. |
 | `SECRET_KEY` | Signs the admin session. Without it, admins are logged out on every restart. |
 | `URL_PREFIX` | Path the app is served under, such as `/credit-card-rewards`. Leave empty for the site root. |
+| `SITE_URL` | The site's public address. Link previews use it, and Firebase's free addresses forward to it. Leave empty locally. |
 | `PORT` | Local port (default 5000) |
 
 ## Tests
@@ -84,5 +85,6 @@ The tests use an in-memory database, so they never touch the real one.
    firebase functions:secrets:set ADMIN_PASSWORD
    firebase functions:secrets:set SECRET_KEY
    ```
-6. Run `firebase deploy`.
-7. To use your own domain, add it in the Firebase console under Hosting, then create the DNS records it shows you.
+6. In `web/main.py`, change `SITE_URL` to your own site's address. Otherwise your visitors are sent to this one.
+7. Run `firebase deploy`.
+8. To use your own domain, add it in the Firebase console under Hosting, then create the DNS records it shows you.

@@ -6,9 +6,11 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 from datetime import datetime
 from functools import lru_cache
+from urllib.parse import urljoin
 from openpyxl import Workbook
 from openpyxl.worksheet.table import Table, TableStyleInfo
 from io import BytesIO
@@ -50,6 +52,9 @@ if not app.secret_key:
 URL_PREFIX = os.environ.get('URL_PREFIX', '').strip().strip('/')
 URL_PREFIX = f'/{URL_PREFIX}' if URL_PREFIX else ''
 
+# The site's public address, e.g. https://cards.example.com/credit-card-rewards. Empty when it runs locally.
+SITE_URL = os.environ.get('SITE_URL', '').strip().rstrip('/')
+
 # True on Google Cloud and Render, where the site is always HTTPS
 IS_HOSTED = bool(os.environ.get('K_SERVICE') or os.environ.get('RENDER')) and not os.environ.get('FUNCTIONS_EMULATOR')
 
@@ -89,6 +94,20 @@ if URL_PREFIX:
     app.wsgi_app = PrefixMiddleware(app.wsgi_app, URL_PREFIX)
 
 
+@app.before_request
+def forward_to_site_url():
+    """
+    Firebase also serves the site at free addresses such as my-project.web.app.
+    Send anyone who opens a page there to SITE_URL, so the site has one address.
+    """
+    host = request.headers.get('X-Forwarded-Host', '')
+    is_free_address = re.fullmatch(r'[a-z0-9-]+\.(web\.app|firebaseapp\.com)', host) and '--' not in host  # "--" marks a test channel
+    opens_a_page = request.method == 'GET' and 'text/html' in request.headers.get('Accept', '')
+    if SITE_URL and is_free_address and opens_a_page:
+        query = f'?{request.query_string.decode()}' if request.query_string else ''
+        return redirect(SITE_URL + request.path.rstrip('/') + query, 301)
+
+
 @app.after_request
 def compress(response):
     """
@@ -120,6 +139,14 @@ def asset(filename):
     return url_for('static', filename=filename, v=file_hash(path, os.path.getmtime(path)))
 
 
+@app.template_global()
+def full_url(path):
+    """
+    Address including the domain, which other sites need to show a link preview.
+    """
+    return urljoin(SITE_URL, path)
+
+
 def load_json(filename):
     with open(os.path.join(app.static_folder, 'data', filename), encoding='utf-8') as f:
         return json.load(f)
@@ -128,7 +155,7 @@ def load_json(filename):
 # Reference data shipped with the app: what each MCC means, and what the card pays
 MCC_CODES = load_json('mcc-codes.json')
 CARD = load_json('sbi-cashback.json')
-app.jinja_env.globals['card'] = CARD
+app.jinja_env.globals.update(card=CARD, site_url=SITE_URL)
 
 
 def load_reported_mccs():

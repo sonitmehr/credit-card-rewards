@@ -7,6 +7,7 @@ import os
 from firebase_functions import https_fn, options
 
 os.environ.setdefault('URL_PREFIX', '/credit-card-rewards')
+os.environ.setdefault('SITE_URL', 'https://projects.sonitmehrotra.com/credit-card-rewards')  # change this to deploy your own copy
 
 
 @https_fn.on_request(

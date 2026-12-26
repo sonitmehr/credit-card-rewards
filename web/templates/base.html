@@ -4,7 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}Cashback Tracker for the CASHBACK SBI Card{% endblock %}</title>
-    <meta name="description" content="Check the cashback on your CASHBACK SBI Card statement, and look up what any merchant or MCC earns.">
+    <meta name="description" content="{% block description %}Check the cashback on your CASHBACK SBI Card statement, and look up what any merchant or MCC earns.{% endblock %}">
+    {%- block preview %}{% endblock %}
     <meta name="theme-color" content="#f6f5fa">
     <link rel="icon" type="image/svg+xml" href="{{ asset('favicon.svg') }}">
     <link rel="preload" as="font" type="font/woff2" crossorigin href="{{ url_for('static', filename='fonts/anek-latin.woff2') }}">
