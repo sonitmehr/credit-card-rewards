@@ -9,6 +9,7 @@ import os
 import re
 import struct
 import sys
+from datetime import datetime
 
 import mongomock
 import openpyxl
@@ -174,6 +175,31 @@ def test_rejected_sync_changes_are_not_proposed_again(load_app):
     db.admin_approvals.update_many({}, {'$set': {'status': 'rejected'}})
     cleanup_db.cleanup_rejected_approvals()
     assert sync_excel_merchants.sync_with_mongodb({'NEW SHOP IN': 'ON'}) == 0
+
+
+def test_sync_uses_the_newest_report_of_a_merchant(load_app, tmp_path):
+    load_app()
+    import sync_excel_merchants
+    book = openpyxl.Workbook()
+    book.active.title = 'SBI Cashback'
+    for row in (['Merchant name on statement', 'Cashback received', 'Date', 'Last Tried Date'],
+                ['SHOP MUMBAI IN', 0, datetime(2024, 5, 1), '7-Sept-2025,\n1-Jan-26'],
+                ['Shop Mumbai IN', 0.05, datetime(2025, 11, 12), None]):
+        book.active.append(row)
+    book.save(tmp_path / 'sheet.xlsx')
+    assert sync_excel_merchants.parse_merchants_from_excel(str(tmp_path / 'sheet.xlsx')) == {'SHOP MUMBAI IN': 'NO'}
+
+
+@pytest.mark.parametrize('count', [9, 201])
+def test_sync_submits_nothing_from_a_damaged_sheet(load_app, monkeypatch, count):
+    monkeypatch.setenv('MIN_MERCHANTS', '10')
+    _, db = load_app()
+    db.merchants.insert_one({'name': 'SWIGGY', 'mode': 'ON'})
+    import sync_excel_merchants
+    monkeypatch.setattr(sync_excel_merchants, 'parse_merchants_from_excel', lambda *args: {f'SHOP {n} IN': 'ON' for n in range(count)})
+    with pytest.raises(SystemExit):
+        sync_excel_merchants.main()
+    assert db.admin_approvals.count_documents({}) == 0
 
 
 def test_works_under_a_path(load_app):

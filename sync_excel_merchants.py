@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
 Sync Excel Merchants Script
-Parses 'SBI Cashback Card & PhonePe Purple_Black.xlsx' and submits diffs
-(new merchants and mode updates) to MongoDB for Admin Approval.
-Designed to run locally and via GitHub Actions on a weekly schedule.
+Reads the community's merchant sheet and submits diffs (new merchants and mode
+updates) to MongoDB for Admin Approval.
+The weekly GitHub Actions job gives it the live Google Sheet. Run locally, it
+reads the copy in this folder, 'SBI Cashback Card & PhonePe Purple_Black.xlsx'.
 """
 
 import os
+import re
 import sys
 from datetime import datetime
 from collections import Counter
@@ -39,6 +41,11 @@ DATABASE_NAME = (os.environ.get("DATABASE_NAME") or "sbi_cashback_tracking").str
 MERCHANTS_COLLECTION = (os.environ.get("MERCHANTS_COLLECTION") or "merchants").strip()
 ADMIN_COLLECTION = (os.environ.get("ADMIN_COLLECTION") or "admin_approvals").strip()
 
+# Anyone can edit the live sheet, so a run submits nothing if the sheet looks damaged
+MIN_MERCHANTS = int(os.environ.get("MIN_MERCHANTS") or 1)
+MAX_CHANGES = 200
+MAX_NAME_LENGTH = 120  # the site has the same limit for suggestions
+
 
 def map_cashback_to_mode(cb_val):
     """
@@ -69,9 +76,24 @@ def map_cashback_to_mode(cb_val):
     return None
 
 
+def newest_date(cells):
+    """
+    The newest date in these cells. Some hold text, such as '7-Sep-2025, 1-Jan-26'.
+    """
+    dates = [cell for cell in cells if isinstance(cell, datetime)]
+    text = ' '.join(cell for cell in cells if isinstance(cell, str))
+    for day, month, year in re.findall(r'(\d{1,2})[- ]([A-Za-z]{3})[a-z]*[- ](?:20)?(\d\d)\b', text):
+        try:
+            dates.append(datetime.strptime(f"{day} {month} {year}", "%d %b %y"))
+        except ValueError:
+            pass  # not a real date
+    return max(dates, default=datetime.min)
+
+
 def parse_merchants_from_excel(excel_path, sheet_name="SBI Cashback"):
     """
     Extracts unique merchants and their mapped modes from the Excel file.
+    If reports of a merchant disagree, the newest one counts.
     """
     if not os.path.exists(excel_path):
         raise FileNotFoundError(f"Excel file not found at: {excel_path}")
@@ -98,6 +120,7 @@ def parse_merchants_from_excel(excel_path, sheet_name="SBI Cashback"):
             merchant_col_idx = row_vals.index("Merchant name on statement") + 1
             if "Cashback received" in row_vals:
                 cashback_col_idx = row_vals.index("Cashback received") + 1
+            date_col_idxs = [c for c, title in enumerate(row_vals, 1) if title in ("Date", "Last Tried Date")]
             break
 
     if not header_row_idx or not merchant_col_idx or not cashback_col_idx:
@@ -105,7 +128,7 @@ def parse_merchants_from_excel(excel_path, sheet_name="SBI Cashback"):
 
     print(f"✅ Found header row at line {header_row_idx}: Merchant Col={merchant_col_idx}, Cashback Col={cashback_col_idx}")
 
-    excel_merchants = {}
+    newest = {}  # by lowercase name, like the comparison with the database below
     skipped_unmapped = 0
 
     for r in range(header_row_idx + 1, ws.max_row + 1):
@@ -119,13 +142,16 @@ def parse_merchants_from_excel(excel_path, sheet_name="SBI Cashback"):
         mode = map_cashback_to_mode(raw_cb)
 
         # Names like "-" or "w" would match almost every merchant, so skip them too
-        if not mode or sum(ch.isalnum() for ch in merchant_name) < 3:
+        if not mode or len(merchant_name) > MAX_NAME_LENGTH or sum(ch.isalnum() for ch in merchant_name) < 3:
             skipped_unmapped += 1
             continue
 
-        # If duplicate in Excel, later row overwrites or keeps last confirmed
-        excel_merchants[merchant_name] = mode
+        reported = newest_date([ws.cell(r, c).value for c in date_col_idxs])
+        key = merchant_name.lower()
+        if key not in newest or reported >= newest[key][0]:
+            newest[key] = (reported, merchant_name, mode)
 
+    excel_merchants = {name: mode for _, name, mode in newest.values()}
     print(f"📊 Extracted {len(excel_merchants)} valid unique merchants from Excel (Skipped {skipped_unmapped} without a valid name or mode)")
     return excel_merchants
 
@@ -240,6 +266,10 @@ def sync_with_mongodb(excel_merchants):
     print(f"  • Mode Updates to Submit:        {len(update_submissions)}")
     print("=" * 55)
 
+    # The first run on an empty database is the exception: there, everything is new
+    if existing_merchants and total_diffs > MAX_CHANGES:
+        raise ValueError(f"{total_diffs} changes at once, so the sheet may be damaged. Nothing was submitted.")
+
     if total_diffs > 0:
         docs_to_insert = new_submissions + update_submissions
         print(f"\n🚀 Submitting {len(docs_to_insert)} change(s) to 'admin_approvals' collection...")
@@ -259,6 +289,8 @@ def main():
 
     try:
         excel_merchants = parse_merchants_from_excel(excel_path, SHEET_NAME)
+        if len(excel_merchants) < MIN_MERCHANTS:
+            raise ValueError(f"Only {len(excel_merchants)} merchants found, so the sheet may be damaged. Nothing was submitted.")
         diff_count = sync_with_mongodb(excel_merchants)
         print("\n🎉 Sync process completed successfully!")
     except Exception as e:

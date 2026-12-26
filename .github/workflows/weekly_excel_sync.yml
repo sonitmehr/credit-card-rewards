@@ -27,8 +27,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      # If the sheet ever moves, the TechnoFino thread linked in the README should have its new address
+      - name: 🌐 Download the live Google Sheet
+        run: |
+          curl -sSfL --retry 3 -o live-sheet.xlsx "https://docs.google.com/spreadsheets/d/1LEw12SuubMCJ-6u_4PZtRSD8FI1B5uecbeyCvCApQtk/export?format=xlsx"
+          unzip -tq live-sheet.xlsx  # fails if Google sent a web page instead
+
       - name: 🔄 Run Excel Merchants Sync
         env:
+          EXCEL_FILE_PATH: live-sheet.xlsx
+          MIN_MERCHANTS: 500  # it had 715 in December 2026
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
           DATABASE_NAME: ${{ secrets.DATABASE_NAME || 'sbi_cashback_tracking' }}
         run: |

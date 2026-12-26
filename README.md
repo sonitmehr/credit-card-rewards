@@ -47,7 +47,7 @@ Then open http://localhost:5000. It works without a database, using the short li
 |---|---|
 | `web/` | The website |
 | `tests/` | Automated tests, and the made-up statement |
-| `sync_excel_merchants.py` | Weekly job that proposes new merchants from the spreadsheet for approval |
+| `sync_excel_merchants.py` | Weekly job that proposes new merchants from the live spreadsheet for approval |
 | `cleanup_db.py` | Monthly job that clears out rejected suggestions |
 | `sbi-tracking.py`, `read_pdf.py`, `helper.py` | The scripts this project started as |
 
