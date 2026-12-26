@@ -1,0 +1,71 @@
+{% extends 'base.html' %}
+{% block title %}Review changes, Cashback Tracker{% endblock %}
+{% block view %}admin{% endblock %}
+
+{% block nav %}
+<nav aria-label="Admin"><a href="{{ url_for('admin_logout') }}">Log out</a></nav>
+{% endblock %}
+
+{% block body %}
+<main>
+    <div class="card band">
+        <canvas class="engraving" id="countEngraving" data-text="{{ approvals|length }}" aria-hidden="true"></canvas>
+        <div class="band__number" data-engraving-box></div>
+        <div class="band__main">
+            <h1 id="title"></h1>
+            <label class="search" id="searchBox">
+                <svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
+                <input type="search" id="searchInput" placeholder="Merchant, MCC or sender" aria-label="Search by merchant, MCC or sender" autocomplete="off" spellcheck="false">
+            </label>
+            <p class="band__answer" id="answer" role="status"></p>
+        </div>
+    </div>
+
+    <div class="lookup" id="list">
+        <div class="toolbar">
+            <div class="chips" id="kindFilters" role="group" aria-label="Show"></div>
+            <label class="page-size">Rows per page
+                <select class="select" id="pageSize"><option>25</option><option selected>50</option><option>100</option><option>250</option><option>All</option></select>
+            </label>
+        </div>
+
+        <table class="table approvals">
+            <thead>
+                <tr><th><input type="checkbox" id="selectPage" aria-label="Select every row on this page"></th><th>Merchant</th><th>Earns</th><th>Sent</th><th><span class="hidden-input">Actions</span></th></tr>
+            </thead>
+            <tbody id="approvalsBody"></tbody>
+        </table>
+
+        <div class="pager" id="pager">
+            <button class="button button--quiet button--small" type="button" id="previousPage">Previous</button>
+            <span id="pageRange"></span>
+            <button class="button button--quiet button--small" type="button" id="nextPage">Next</button>
+        </div>
+
+        <div class="sharebar" id="bulkBar" hidden>
+            <p><strong id="selectedCount"></strong> <button class="link" type="button" id="clearSelection">Clear</button></p>
+            <div class="actions">
+                <button class="button button--quiet button--small" type="button" data-bulk="reject">Reject</button>
+                <button class="button button--small" type="button" data-bulk="approve">Approve</button>
+            </div>
+        </div>
+    </div>
+</main>
+
+<dialog class="dialog" id="confirmDialog" aria-labelledby="confirmTitle">
+    <h2 id="confirmTitle"></h2>
+    <p class="prose" id="confirmText"></p>
+    <div class="actions">
+        <button class="button" type="button" id="confirmYes"></button>
+        <button class="button button--quiet" type="button" data-close>Cancel</button>
+    </div>
+</dialog>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    const APPROVALS = {{ approvals|tojson }};
+</script>
+<script src="{{ asset('engraving.js') }}"></script>
+<script src="{{ asset('admin.js') }}"></script>
+{% endblock %}

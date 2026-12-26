@@ -1,0 +1,30 @@
+{% extends 'base.html' %}
+{% block title %}Admin login, Cashback Tracker{% endblock %}
+{% block view %}login{% endblock %}
+
+{% block body %}
+<main>
+    <div class="card hero">
+        <canvas class="engraving" data-text="₹" aria-hidden="true"></canvas>
+        <div class="hero__number" data-engraving-box></div>
+        <div class="hero__main">
+            <div class="hardware" aria-hidden="true"><svg class="chip"><use href="#chip"/></svg><svg class="contactless"><use href="#contactless"/></svg></div>
+            <h1>Admin</h1>
+            <p class="hero__lead">Review the merchants and MCCs that people suggest.</p>
+            <form class="slip" method="post" action="{{ url_for('admin_authenticate') }}">
+                <div class="field">
+                    <label for="password">Password</label>
+                    <input type="password" id="password" name="password" autocomplete="current-password" required autofocus>
+                </div>
+                {% if error %}<p class="problem" role="alert">{{ error }}</p>{% endif %}
+                <button class="button" type="submit">Log in</button>
+            </form>
+        </div>
+    </div>
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ asset('engraving.js') }}"></script>
+<script>new Engraving(document.querySelector('.engraving'));</script>
+{% endblock %}
