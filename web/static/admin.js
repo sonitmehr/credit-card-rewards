@@ -10,11 +10,11 @@ const selected = new Set();
 
 const date = iso => iso ? new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 const rate = mode => mode in MODES ? rateLabel(mode) : mode;
-const wordsIn = item => [item.name, item.mcc, item.covers, item.by, MODES[item.mode]?.name].join(' ').toLowerCase();
+const wordsIn = item => tidy([item.name, item.mcc, item.covers, item.by, MODES[item.mode]?.name].join(' '));
 
 /** The rows on this page, and everything that matches the search and filter. */
 function visible() {
-    const query = $('searchInput').value.trim().toLowerCase();
+    const query = tidy($('searchInput').value);
     const found = waiting.filter(item => wordsIn(item).includes(query));
     const matches = found.filter(item => kind === 'all' || item.kind === kind);
     const size = Number($('pageSize').value) || matches.length || 1;  // "All" isn't a number

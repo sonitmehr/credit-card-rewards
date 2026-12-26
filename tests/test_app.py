@@ -105,6 +105,13 @@ def test_the_most_specific_merchant_wins():
     assert resolve_mode_from_csv('WOW-SHOP IN', None, merchants) is None
 
 
+def test_extra_spaces_in_a_merchant_name_are_ignored():
+    from helpers.utils import resolve_mode_from_csv
+    merchants = {'FLIPKART               BANGLORE      IN': 'ON', 'PAYTM                  NOIDA         IN': 'ON', 'PAYTM NOIDA IN': 'NO'}
+    assert resolve_mode_from_csv('Flipkart Banglore IN', None, merchants) == 'ON'
+    assert resolve_mode_from_csv('PAYTM NOIDA IN', None, merchants) == 'NO'
+
+
 def test_a_failed_save_is_not_reported_as_success(load_app):
     app, _ = load_app(database=False)
     response = save(app.app.test_client(), 'SWIGGY IN', 'ON')

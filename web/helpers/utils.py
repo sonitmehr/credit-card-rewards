@@ -39,15 +39,24 @@ def read_pdf_as_string(pdf_file, password=None):
     return text
 
 
+def tidy(name):
+    """
+    Lower case with single spaces, for comparing names.
+    Names copied from bank records can have extra spaces that statements don't.
+    """
+    return ' '.join(name.lower().split())
+
+
 def resolve_mode_from_csv(merchant_name, current_mode, merchant_mode_map):
     """
     Returns updated mode based on CSV mapping.
     The longest matching entry wins, so a specific merchant beats a shorter, more general one.
+    If two names differ only in spaces, the one without extra spaces wins.
     """
-    name = merchant_name.lower()
+    name = tidy(merchant_name)
     best_entry, best_mode = "", current_mode
-    for csv_merchant, csv_mode in merchant_mode_map.items():
-        entry = csv_merchant.lower()
+    for csv_merchant, csv_mode in sorted(merchant_mode_map.items(), key=lambda item: len(item[0])):
+        entry = tidy(csv_merchant)
         if len(entry) > len(best_entry) and entry in name and is_usable_pattern(entry):
             best_entry, best_mode = entry, csv_mode
     return best_mode

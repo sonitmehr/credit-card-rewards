@@ -21,6 +21,9 @@ function h(tag, attributes = {}, ...children) {
     return node;
 }
 
+/** Lower case with single spaces, for comparing names. Names copied from bank records can have extra spaces that statements don't. */
+const tidy = text => text.trim().toLowerCase().replace(/\s+/g, ' ');
+
 const plural = (count, word) => `${count.toLocaleString('en-IN')} ${word}${count === 1 ? '' : 's'}`;
 const rateLabel = mode => h('span', { class: `rate ${MODES[mode].style}` }, `${CARD.rates[mode]}%`);
 const mccLine = (code, covers = '') => h('span', { class: 'note' }, h('b', {}, code), ` ${covers}`);

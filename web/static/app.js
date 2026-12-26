@@ -17,14 +17,20 @@ const rupees = amount => (amount < 0 ? '−₹' : '₹') + Math.abs(amount).toLo
 const mccLines = codes => codes.map(code => mccLine(code, mccs[code]?.[0]));
 const lettersIn = text => (text.match(/[\p{L}\p{N}]/gu) || []).length;
 
+const longestFirst = (a, b) => b[0].length - a[0].length;
+
 /** The longest entry wins, so a specific merchant beats a shorter, more general one.
+ *  If two names differ only in spaces, the one without extra spaces wins.
  *  Names with fewer than 3 letters or digits (such as "-") would match almost anything, so skip them.
  *  Keep in step with resolve_mode_from_csv in helpers/utils.py. */
 function byLength(map) {
-    return Object.entries(map).map(([name, value]) => [name.toLowerCase(), value])
-        .filter(([name]) => lettersIn(name) >= 3).sort((a, b) => b[0].length - a[0].length);
+    return Object.entries(map).sort(([a], [b]) => a.length - b.length).map(([name, value]) => [tidy(name), value])
+        .filter(([name]) => lettersIn(name) >= 3).sort(longestFirst);
 }
-const findMerchant = (name, entries) => entries.find(([entry]) => name.toLowerCase().includes(entry))?.[1] ?? null;
+function findMerchant(name, entries) {
+    const printed = tidy(name);
+    return entries.find(([entry]) => printed.includes(entry))?.[1] ?? null;
+}
 
 const loaded = Promise.all([
     fetch(BASE + '/get-merchants-map').then(reply => reply.json()).then(data => {
@@ -397,7 +403,7 @@ $('shareSend').addEventListener('click', async () => {
     try {
         await post('/save-merchant-changes', { changes });
         // Count them as known here, so this page stops asking about them
-        merchantModes = byLength({ ...Object.fromEntries(merchantModes), ...Object.fromEntries(changes.map(change => [change.merchant_name.toLowerCase(), change.mode])) });
+        merchantModes = [...changes.map(change => [tidy(change.merchant_name), change.mode]), ...merchantModes].sort(longestFirst);
         update();
         $('shareDialog').close();
         toast(`Sent ${plural(changes.length, 'merchant')} for review. Thank you.`);
@@ -432,8 +438,8 @@ const rateOfCode = code => code in excludedFor ? 0 : CARD.rates.ON;
 
 function search(keepPanel = false) {
     if (!directory) return;
-    const query = $('searchInput').value.trim().toLowerCase(), words = query.split(/\s+/), isCode = /^\d{3,4}$/.test(query);
-    const found = directory.filter(merchant => merchant.name.toLowerCase().includes(query) || merchant.mcc.includes(query));
+    const query = tidy($('searchInput').value), words = query.split(' '), isCode = /^\d{3,4}$/.test(query);
+    const found = directory.filter(merchant => tidy(merchant.name).includes(query) || merchant.mcc.includes(query));
     const codes = !query ? [] : Object.keys(mccs).filter(code => {
         const about = `${mccs[code].join(' ')} ${excludedFor[code] || ''}`.toLowerCase();
         return /^\d+$/.test(query) ? code.startsWith(query) : words.every(word => about.includes(word));
