@@ -4,6 +4,7 @@ from openpyxl import Workbook
 from openpyxl.worksheet.table import Table, TableStyleInfo
 import csv
 from helper import resolve_mode_from_csv
+# raw_data/ and statements/ hold your own card data, so git ignores them
 from raw_data.march_2026 import raw_input_json as input_json
 
 # ---- Load JSON ----
