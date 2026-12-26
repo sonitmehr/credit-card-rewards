@@ -54,7 +54,7 @@ Then open http://localhost:5000. It works without a database, using the short li
 ## Sources
 
 - **Card rules:** SBI Card's [terms](https://www.sbicard.com/sbi-card-en/assets/docs/pdf/ekit-tncs/cashback-tnc-ekit.pdf) and [April 2026 changes](https://www.sbicard.com/sbi-card-en/assets/docs/pdf/cashback-revised.pdf)
-- **Merchant rates:** a spreadsheet that cardholders fill in together. The copy here leaves out their names and comments.
+- **Merchant rates:** the [TechnoFino community's spreadsheet](https://technofino.in/community/threads/sbi-cashback-card-phonepe-purple-black-for-all-merchant-wise-data-collection.27562/), which cardholders fill in together. The copy here leaves out their names and comments.
 - **MCC descriptions:** [greggles/mcc-codes](https://github.com/greggles/mcc-codes) (public domain), checked against [Visa's manual](https://usa.visa.com/dam/VCOM/download/merchants/visa-merchant-data-standards-manual.pdf)
 - **Font:** [Anek Latin](https://github.com/EkType/Anek), under the SIL Open Font License
 
