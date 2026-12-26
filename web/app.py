@@ -1,17 +1,21 @@
 from flask import Flask, request, jsonify, render_template, send_file, session, redirect, url_for
-import hmac
-import os
 import csv
+import gzip
+import hashlib
+import hmac
+import json
 import logging
+import os
 import secrets
 from datetime import datetime
+from functools import lru_cache
 from openpyxl import Workbook
 from openpyxl.worksheet.table import Table, TableStyleInfo
 from io import BytesIO
-from helpers.utils import read_pdf_as_string, resolve_mode_from_csv, parse_statement, load_merchants_csv, get_mode_for_merchant, convert_display_mode_to_internal, is_usable_pattern
+from helpers.utils import PasswordError, read_pdf_as_string, resolve_mode_from_csv, parse_statement, load_merchants_csv, get_mode_for_merchant, convert_display_mode_to_internal, is_usable_pattern
 try:
     from config import (
-        get_merchants_from_db, save_merchant_for_approval, get_pending_approvals,
+        get_merchants_from_db, get_mccs_from_db, save_merchant_for_approval, get_pending_approvals,
         approve_merchant, reject_merchant, initialize_merchants_from_csv, ADMIN_PASSWORD
     )
     print("Using cloud MongoDB configuration")
@@ -19,7 +23,7 @@ except Exception as e:
     print(f"Cloud MongoDB config failed: {e}")
     print("Falling back to local MongoDB configuration")
     from config_local import (
-        get_merchants_from_db, save_merchant_for_approval, get_pending_approvals,
+        get_merchants_from_db, get_mccs_from_db, save_merchant_for_approval, get_pending_approvals,
         approve_merchant, reject_merchant, initialize_merchants_from_csv, ADMIN_PASSWORD
     )
 
@@ -54,12 +58,14 @@ ALLOWED_EXTENSIONS = {'pdf'}
 VALID_MODES = {'ON', 'OFF', 'NO'}
 MAX_CHANGES_PER_REQUEST = 200
 MAX_MERCHANT_NAME_LENGTH = 120
+COMPRESSIBLE = {'text/html', 'text/css', 'text/javascript', 'application/javascript', 'application/json', 'image/svg+xml'}
 app.config.update(
     MAX_CONTENT_LENGTH=16 * 1024 * 1024,  # 16MB max file size
     SESSION_COOKIE_NAME='__session',  # Firebase Hosting drops every other cookie
     SESSION_COOKIE_PATH=URL_PREFIX or '/',
     SESSION_COOKIE_SAMESITE='Lax',
     SESSION_COOKIE_SECURE=IS_HOSTED,
+    SEND_FILE_MAX_AGE_DEFAULT=365 * 24 * 3600,  # Lets Firebase's CDN serve these files. asset() renames them when they change.
 )
 
 
@@ -82,12 +88,79 @@ class PrefixMiddleware:
 if URL_PREFIX:
     app.wsgi_app = PrefixMiddleware(app.wsgi_app, URL_PREFIX)
 
+
+@app.after_request
+def compress(response):
+    """
+    Compress text, because Firebase passes on what the app sends as it is.
+    """
+    if response.status_code == 200 and response.mimetype in COMPRESSIBLE:
+        response.vary.add('Accept-Encoding')
+        if 'gzip' in request.accept_encodings:
+            response.direct_passthrough = False
+            response.set_data(gzip.compress(response.get_data(), 6))
+            response.headers['Content-Encoding'] = 'gzip'
+            if etag := response.get_etag()[0]:
+                response.set_etag(etag, weak=True)  # weak: same content, different bytes
+    return response
+
+
+@lru_cache(maxsize=None)
+def file_hash(path, modified):
+    with open(path, 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()[:10]
+
+
+@app.template_global()
+def asset(filename):
+    """
+    URL of a file in static/ that changes whenever the file does, so browsers never use an old copy.
+    """
+    path = os.path.join(app.static_folder, filename)
+    return url_for('static', filename=filename, v=file_hash(path, os.path.getmtime(path)))
+
+
+def load_json(filename):
+    with open(os.path.join(app.static_folder, 'data', filename), encoding='utf-8') as f:
+        return json.load(f)
+
+
+# Reference data shipped with the app: what each MCC means, and what the card pays
+MCC_CODES = load_json('mcc-codes.json')
+CARD = load_json('sbi-cashback.json')
+app.jinja_env.globals['card'] = CARD
+
+
+def load_reported_mccs():
+    """
+    MCCs that contributors noted in the shared Excel sheet, by merchant name.
+    """
+    reported = {}
+    with open(os.path.join(app.root_path, 'data', 'merchant_mccs.csv'), newline='', encoding='utf-8') as f:
+        for row in csv.DictReader(f):
+            reported.setdefault(row['merchant'].lower(), []).append(row['mcc'])
+    return reported
+
+
+REPORTED_MCCS = load_reported_mccs()
+
 # Initialize merchants from CSV to MongoDB (one-time setup)
 merchants_csv_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'merchants.csv')
 initialize_merchants_from_csv(merchants_csv_path)
 
-# Load merchants from MongoDB
-merchants_map = get_merchants_from_db()
+
+def load_merchants():
+    """
+    (Re)load the approved merchants and their known MCCs.
+    """
+    global merchants_map, mcc_map
+    merchants_map = get_merchants_from_db()
+    mcc_map = {name: list(codes) for name, codes in REPORTED_MCCS.items()}
+    for name, codes in get_mccs_from_db().items():
+        mcc_map[name.lower()] = sorted({*mcc_map.get(name.lower(), []), *codes})
+
+
+load_merchants()
 
 
 def allowed_file(filename):
@@ -96,15 +169,17 @@ def allowed_file(filename):
 
 @app.route('/')
 def index():
-    return render_template('index.html')
+    return render_template('index.html', merchant_count=len(merchants_map))
 
 
 @app.route('/get-merchants-map')
 def get_merchants_map():
     """
-    Return the merchants mapping for prefilling modes in the UI.
+    Return the merchants mapping for prefilling modes in the UI, and the MCCs known for each merchant.
     """
-    return jsonify({'merchants_map': merchants_map})
+    if not merchants_map:
+        load_merchants()  # the database was out of reach when the app started
+    return jsonify({'merchants_map': merchants_map, 'mcc_map': mcc_map})
 
 
 @app.route('/api/merchants/all')
@@ -162,6 +237,8 @@ def api_get_all_merchants():
                             "submitted_at": doc.get("submitted_at")
                         }
 
+        for key, merchant in merchants_dict.items():
+            merchant['mcc'] = mcc_map.get(key, [])
         merchants_list = list(merchants_dict.values())
         merchants_list.sort(key=lambda x: x["name"].lower())
 
@@ -191,11 +268,15 @@ def upload_file():
             pdf_text = read_pdf_as_string(BytesIO(file.read()), password)
             parsed_data = parse_statement(pdf_text)
             logger.info('Parsed a statement with %d transactions', len(parsed_data['Transactions Details']))
+            if not parsed_data['Transactions Details']:
+                return jsonify({'error': f"No transactions found in this PDF. Is it a {CARD['name']} statement?"}), 422
             
             return jsonify({
                 'success': True,
                 'data': parsed_data
             })
+        except PasswordError as e:
+            return jsonify({'error': str(e)}), 400
         except Exception as e:
             return jsonify({'error': f'Error parsing PDF: {str(e)}'}), 500
     
@@ -304,9 +385,9 @@ def generate_excel():
             ws.cell(
                 i, 6,
                 (
-                    f'=IF(ABS(C{i})<100,0,'
+                    f'=IF(ABS(C{i})<{CARD["minimum"]},0,'
                     f'FLOOR('
-                    f'ABS(C{i})*IF(E{i}="ON",0.05,IF(E{i}="OFF",0.01,0)),'
+                    f'ABS(C{i})*IF(E{i}="ON",{CARD["rates"]["ON"] / 100},IF(E{i}="OFF",{CARD["rates"]["OFF"] / 100},0)),'
                     f'1'
                     f')*SIGN(C{i})'
                     f')'
@@ -330,7 +411,13 @@ def generate_excel():
         ws.cell(summary_row, 3, f"=SUM(C2:C{end_row})")
         
         ws.cell(summary_row + 1, 2, "Total Cashback Expected")
-        ws.cell(summary_row + 1, 3, f"=SUM(F2:F{end_row})")
+        # The card pays up to a set amount for each mode per statement. Dates look like 2026-04-01, so they compare as text.
+        caps = CARD['caps']
+        if max(str(r[0]) for r in rows) >= caps['from']:
+            expected = '+'.join(f'MIN({caps[mode]},SUMIF(E2:E{end_row},"{mode}",F2:F{end_row}))' for mode in ('ON', 'OFF'))
+        else:
+            expected = f'SUM(F2:F{end_row})'
+        ws.cell(summary_row + 1, 3, f'={expected}')
         
         ws.cell(summary_row + 2, 2, "Cashback Received")
         ws.cell(summary_row + 2, 3, cashback)
@@ -423,12 +510,15 @@ def save_merchant_changes():
             merchant_name = str(change.get('merchant_name') or '').strip()
             mode = str(change.get('mode') or '').strip().upper()
             action_type = 'update' if change.get('action_type') == 'update' else 'new'
+            mcc = str(change.get('mcc') or '').strip()
+            if mcc and mcc not in MCC_CODES:
+                continue
             if is_usable_pattern(merchant_name) and len(merchant_name) <= MAX_MERCHANT_NAME_LENGTH and mode in VALID_MODES:
-                valid_changes.append((merchant_name, mode, action_type))
+                valid_changes.append((merchant_name, mode, action_type, user_ip, mcc))
         if not valid_changes:
             return jsonify({'error': 'No valid merchant changes to save'}), 400
         
-        saved_count = sum(save_merchant_for_approval(*change, user_ip) for change in valid_changes)
+        saved_count = sum(save_merchant_for_approval(*change) for change in valid_changes)
         if saved_count == 0:
             return jsonify({'error': 'The merchant database is unavailable, so nothing was saved. Please try again later.'}), 503
         
@@ -475,8 +565,21 @@ def admin_dashboard():
     if 'admin_logged_in' not in session:
         return redirect(url_for('admin_login'))
     
-    pending_approvals = get_pending_approvals()
-    return render_template('admin_dashboard.html', approvals=pending_approvals)
+    approvals = []
+    for doc in get_pending_approvals():
+        name, mcc, sent = doc.get('merchant_name', ''), doc.get('mcc', ''), doc.get('submitted_at')
+        approvals.append({
+            'id': str(doc['_id']),
+            'name': name,
+            'mode': doc.get('mode', ''),
+            'current': merchants_map.get(name),
+            'kind': 'update' if doc.get('action_type') == 'update' else 'new',
+            'mcc': mcc,
+            'covers': MCC_CODES[mcc][0] if mcc in MCC_CODES else '',
+            'by': doc.get('submitted_by') or '',
+            'at': f'{sent:%Y-%m-%dT%H:%M:%S}Z' if isinstance(sent, datetime) else '',  # saved in UTC
+        })
+    return render_template('admin_dashboard.html', approvals=approvals)
 
 
 @app.route('/admin/approve/<approval_id>', methods=['POST'])
@@ -485,13 +588,11 @@ def admin_approve(approval_id):
     Approve a merchant change.
     """
     if 'admin_logged_in' not in session:
-        return jsonify({'error': 'Unauthorized'}), 401
+        return jsonify({'error': 'You are logged out. Log in again.'}), 401
     
     from bson import ObjectId
     if approve_merchant(ObjectId(approval_id)):
-        # Refresh merchants map
-        global merchants_map
-        merchants_map = get_merchants_from_db()
+        load_merchants()
         return jsonify({'success': True, 'message': 'Merchant approved successfully'})
     else:
         return jsonify({'error': 'Failed to approve merchant'}), 500
@@ -503,7 +604,7 @@ def admin_reject(approval_id):
     Reject a merchant change.
     """
     if 'admin_logged_in' not in session:
-        return jsonify({'error': 'Unauthorized'}), 401
+        return jsonify({'error': 'You are logged out. Log in again.'}), 401
     
     from bson import ObjectId
     if reject_merchant(ObjectId(approval_id)):
@@ -518,7 +619,7 @@ def admin_bulk_action():
     Perform bulk approve or reject on multiple approvals.
     """
     if 'admin_logged_in' not in session:
-        return jsonify({'error': 'Unauthorized'}), 401
+        return jsonify({'error': 'You are logged out. Log in again.'}), 401
     
     data = request.get_json() or {}
     approval_ids = data.get('ids', [])
@@ -528,34 +629,11 @@ def admin_bulk_action():
         return jsonify({'error': 'Invalid request parameters'}), 400
     
     from bson import ObjectId
-    success_count = 0
-    fail_count = 0
-    
-    for aid in approval_ids:
-        try:
-            oid = ObjectId(aid)
-            if action == 'approve':
-                if approve_merchant(oid):
-                    success_count += 1
-                else:
-                    fail_count += 1
-            elif action == 'reject':
-                if reject_merchant(oid):
-                    success_count += 1
-                else:
-                    fail_count += 1
-        except Exception as e:
-            fail_count += 1
-            
-    if action == 'approve' and success_count > 0:
-        global merchants_map
-        merchants_map = get_merchants_from_db()
-        
-    action_verb = "approved" if action == "approve" else "rejected"
-    return jsonify({
-        'success': True,
-        'message': f'Successfully {action_verb} {success_count} item(s)' + (f' ({fail_count} failed)' if fail_count > 0 else '')
-    })
+    decide = approve_merchant if action == 'approve' else reject_merchant
+    failed = [aid for aid in approval_ids if not (ObjectId.is_valid(aid) and decide(ObjectId(aid)))]
+    if action == 'approve' and len(failed) < len(approval_ids):
+        load_merchants()
+    return jsonify({'success': True, 'failed': failed})
 
 
 @app.route('/admin/logout')

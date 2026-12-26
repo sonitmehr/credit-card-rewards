@@ -1,0 +1,26 @@
+{
+  "name": "CASHBACK SBI Card",
+  "checked": "26 December 2026",
+  "sources": [
+    ["SBI Card's terms", "https://www.sbicard.com/sbi-card-en/assets/docs/pdf/ekit-tncs/cashback-tnc-ekit.pdf"],
+    ["April 2026 changes", "https://www.sbicard.com/sbi-card-en/assets/docs/pdf/cashback-revised.pdf"]
+  ],
+  "rates": { "ON": 5, "OFF": 1, "NO": 0 },
+  "minimum": 100,
+  "caps": { "from": "2026-04-01", "ON": 2000, "OFF": 2000 },
+  "excluded": [
+    { "category": "Fuel", "codes": ["5172", "5541", "5542", "5983"] },
+    { "category": "Wallet loads", "codes": ["6540", "6541"] },
+    { "category": "Rent and property management", "codes": ["6513", "7349"] },
+    { "category": "Jewellery", "codes": ["5051", "5094", "5944", "7631"] },
+    { "category": "Schools and education", "codes": ["5111", "5192", "5942", "5943", "8211", "8220", "8241", "8244", "8249", "8299", "8351"] },
+    { "category": "Utilities and telecom", "codes": ["4814", "4816", "4899", "4900", "9399"] },
+    { "category": "Insurance", "codes": ["5960", "6300", "6381"] },
+    { "category": "Gift cards and souvenirs", "codes": ["5947"] },
+    { "category": "Railways", "codes": ["4011", "4112"] },
+    { "category": "Banks and quasi cash", "codes": ["6011", "6012", "6051"] },
+    { "category": "Digital gaming", "codes": ["5816", "7993", "7994"], "since": "April 2026" },
+    { "category": "Tolls", "codes": ["4784"], "since": "April 2026" },
+    { "category": "Government payments", "codes": ["9222", "9311", "9402"], "since": "April 2026" }
+  ]
+}

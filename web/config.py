@@ -95,7 +95,19 @@ def load_merchants_from_csv_fallback():
     
     return merchants_map
 
-def save_merchant_for_approval(merchant_name, mode, action_type="new", user_ip="unknown"):
+def get_mccs_from_db():
+    """
+    Merchant category codes approved so far, as a dictionary of merchant name to list of codes.
+    """
+    if not client or merchants_collection is None:
+        return {}
+    try:
+        return {m["name"]: m["mcc"] for m in merchants_collection.find({"mcc": {"$exists": True}})}
+    except Exception as e:
+        print(f"Could not load MCCs: {str(e)}")
+        return {}
+
+def save_merchant_for_approval(merchant_name, mode, action_type="new", user_ip="unknown", mcc=""):
     """
     Save merchant change for admin approval.
     Returns False if MongoDB is unavailable (graceful degradation).
@@ -118,6 +130,8 @@ def save_merchant_for_approval(merchant_name, mode, action_type="new", user_ip="
             "approved_by": None,
             "approved_at": None
         }
+        if mcc:
+            approval_doc["mcc"] = mcc
         admin_collection.insert_one(approval_doc)
         return True
     except Exception as e:
@@ -160,6 +174,9 @@ def approve_merchant(approval_id, admin_user="admin"):
             "updated_at": datetime.utcnow(),
             "history": []
         }
+        mcc = approval.get("mcc")
+        if mcc:
+            merchant_doc["mcc"] = [mcc]
         
         # Check if merchant exists
         existing_merchant = merchants_collection.find_one({"name": approval["merchant_name"]})
@@ -178,7 +195,8 @@ def approve_merchant(approval_id, admin_user="admin"):
                         "mode": approval["mode"],
                         "updated_at": datetime.utcnow()
                     },
-                    "$push": {"history": history_entry}
+                    "$push": {"history": history_entry},
+                    **({"$addToSet": {"mcc": mcc}} if mcc else {})
                 }
             )
         else:

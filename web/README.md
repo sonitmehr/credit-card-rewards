@@ -1,16 +1,19 @@
-# SBI Card Statement Parser - Web Application
+# Cashback Tracker - Web Application
 
-Parses SBI Cashback credit card statements, works out the cashback each transaction should earn, and keeps a shared list of merchants and their cashback modes.
+Checks the cashback on CASHBACK SBI Card statements, and looks up what any merchant or merchant category code (MCC) earns.
 
 ## Features
 
-- Upload a statement PDF (password-protected ones work too) or a saved JSON file
-- Prefills each merchant's mode: Online (5%), Offline (1%) or Not Eligible
-- Exports an Excel file that compares expected and received cashback and shows what each person owes
-- Searchable merchant directory where anyone can propose a change
-- Admin page at `/admin` to approve or reject proposed changes
+- Upload a statement PDF (password-protected ones work too) and compare the cashback you should have earned with what SBI Card paid
+- Each merchant's rate is filled in from the shared list: 5% online, 1% offline or nothing
+- Export to Excel, including what each person who shares the card owes
+- Look up a merchant, a kind of shop ("petrol") or an MCC, and link to any search with `#lookup/petrol`
+- Anyone can suggest a merchant, a correction or an MCC
+- Admin page at `/admin` to approve or reject suggestions
 
 Statements are parsed in memory. They are never written to disk or to the logs.
+
+To try it without a real statement, use `tests/sample-statement.pdf`. It's made up, and its password is `demo1234`.
 
 ## Run it locally
 
@@ -23,6 +26,18 @@ python web/app.py
 ```
 
 Open http://localhost:5000. Without `MONGODB_URI`, the app uses the merchants in `merchants.csv` and can't save changes.
+
+## Data
+
+| File | What it holds | Source |
+|---|---|---|
+| `static/data/mcc-codes.json` | 669 MCCs, what each one covers, and extra search words | [greggles/mcc-codes](https://github.com/greggles/mcc-codes) (public domain), corrected against [Visa's manual](https://usa.visa.com/dam/VCOM/download/merchants/visa-merchant-data-standards-manual.pdf) and reworded |
+| `static/data/sbi-cashback.json` | The card's rates, limits and excluded MCCs | SBI Card's [terms](https://www.sbicard.com/sbi-card-en/assets/docs/pdf/ekit-tncs/cashback-tnc-ekit.pdf) and [April 2026 changes](https://www.sbicard.com/sbi-card-en/assets/docs/pdf/cashback-revised.pdf) |
+| `data/merchant_mccs.csv` | MCCs reported for specific merchants | Comments in the shared Excel workbook |
+
+Approved merchants, and the MCCs approved with them, are in MongoDB.
+
+When SBI Card changes its rules, edit `sbi-cashback.json`, including its `checked` date. The page and the Excel file both follow it.
 
 ## Settings
 

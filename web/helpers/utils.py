@@ -8,6 +8,10 @@ import os
 MIN_PATTERN_CHARS = 3
 
 
+class PasswordError(Exception):
+    """The PDF needs a password, or the one given is wrong."""
+
+
 def is_usable_pattern(name):
     return sum(ch.isalnum() for ch in name) >= MIN_PATTERN_CHARS
 
@@ -28,6 +32,9 @@ def read_pdf_as_string(pdf_file, password=None):
                 for page in pdf.pages:
                     text += (page.extract_text() or "") + "\n"
     except Exception as e:
+        if 'PDFPasswordIncorrect' in repr(e):
+            raise PasswordError("That password didn't open this PDF. Check it and try again." if password
+                                else 'This PDF is locked. Enter its password and try again.')
         raise Exception(f"Failed to open PDF: {str(e)}")
     return text
 
@@ -104,9 +111,9 @@ def parse_statement(text):
         result["Payment Due Date"] = due_match.group(1)
 
     # Cashback
-    cashback_match = re.search(r'CARD CASHBACK SUMMARY.*?(\d+)', text, re.S)
+    cashback_match = re.search(r'CARD CASHBACK SUMMARY.*?(\d[\d,]*)', text, re.S)
     if cashback_match:
-        result["Cashback amount"] = cashback_match.group(1)
+        result["Cashback amount"] = cashback_match.group(1).replace(",", "")
 
     # Transactions
     transactions = []
