@@ -2,13 +2,6 @@
 
 const $ = id => document.getElementById(id);
 
-// "name" is what the server and saved files call each mode
-const MODES = {
-    ON: { name: 'Online', style: 'rate--on', where: 'online' },
-    OFF: { name: 'Offline', style: 'rate--off', where: 'offline' },
-    NO: { name: 'Not Eligible', style: 'rate--no', where: '' },
-};
-
 /** Creates an element. Text is always added as text, so merchant names can't inject HTML. */
 function h(tag, attributes = {}, ...children) {
     const node = document.createElement(tag);
@@ -25,7 +18,7 @@ function h(tag, attributes = {}, ...children) {
 const tidy = text => text.trim().toLowerCase().replace(/\s+/g, ' ');
 
 const plural = (count, word) => `${count.toLocaleString('en-IN')} ${word}${count === 1 ? '' : 's'}`;
-const rateLabel = mode => h('span', { class: `rate ${MODES[mode].style}` }, `${CARD.rates[mode]}%`);
+const rateLabel = (mode, card = CARD) => h('span', { class: `rate rate--${card.rates[mode].style}` }, `${card.rates[mode].percent}%`);
 const mccLine = (code, covers = '') => h('span', { class: 'note' }, h('b', {}, code), ` ${covers}`);
 
 /** Buttons that narrow a list, each with its count. Choices nothing matches are left out. */

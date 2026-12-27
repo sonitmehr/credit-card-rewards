@@ -1,0 +1,50 @@
+{
+  "name": "Swiggy Ornge HDFC Bank Credit Card",
+  "short": "HDFC Swiggy Ornge",
+  "bank": "HDFC Bank",
+  "reader": "hdfc",
+  "list": "hdfc-swiggy-ornge",
+  "color": "#b93c08",
+  "rates": {
+    "SWIGGY": { "percent": 5, "name": "Swiggy", "where": "on Swiggy", "minimum": 249 },
+    "ON": { "percent": 5, "name": "Selected sites", "where": "on selected sites", "minimum": 249 },
+    "OFF": { "percent": 1, "name": "Everything else", "where": "on everything else", "minimum": 100 },
+    "NO": { "percent": 0, "name": "Not Eligible", "where": "" }
+  },
+  "limits": [
+    { "name": "Swiggy and selected sites", "rates": ["SWIGGY", "ON"], "most": 1500 },
+    { "name": "everything else", "rates": ["OFF"], "most": 1000 }
+  ],
+  "brands": {
+    "Swiggy": "SWIGGY", "Amazon": "ON", "Amazon Pay wallet loads": "NO", "Flipkart": "ON", "Nykaa": "ON", "Ajio": "ON", "Meesho": "ON",
+    "BookMyShow": "ON", "Hotstar": "ON", "Netflix": "ON", "Uber": "ON", "Ola": "ON", "Zoomcar": "ON",
+    "Cleartrip": "ON", "EaseMyTrip": "ON", "Goibibo": "ON", "Ixigo": "ON", "Yatra": "ON"
+  },
+  "about_names": "HDFC Bank cuts long names short and prints the city right behind them. Anything before a * is the payment company, such as Razorpay. Names marked SBI Card are from its statements, so HDFC Bank's may look a little different.",
+  "search": "Try Amazon, petrol or 5912",
+  "checked": "26 December 2026",
+  "sources": [
+    ["HDFC Bank's terms of 4 March 2026", "https://www.hdfc.bank.in/content/dam/hdfcbankpws/in/en/pdfs/Combined_TnCs_Ornge_and_BLCK.pdf"]
+  ],
+  "excluded": [
+    { "category": "Fuel", "codes": ["5172", "5541", "5542", "5983"] },
+    { "category": "Wallet loads", "codes": ["6540"] },
+    { "category": "Rent", "codes": ["6513"] },
+    { "category": "Jewellery", "codes": ["5094", "5944"] },
+    { "category": "Schools and education", "codes": ["8211", "8220", "8241", "8244", "8249", "8299"] },
+    { "category": "Gift cards and souvenirs", "codes": ["5947"] },
+    { "category": "Digital gaming", "codes": ["5816"] },
+    { "category": "Government payments", "codes": ["9211", "9222", "9223", "9311", "9399", "9402", "9405", "9950"] }
+  ],
+  "also_excluded": "EMI purchases, SmartPay bills, SmartBuy orders",
+  "selected": [
+    { "category": "Clothes, shoes and bags", "codes": ["5137", "5139", "5611", "5621", "5631", "5641", "5651", "5655", "5661", "5691", "5697", "5699", "5948"] },
+    { "category": "Pharmacies and opticians", "codes": ["5122", "5912", "5975", "8042", "8043"] },
+    { "category": "Pets, books, toys, music and sport", "codes": ["5192", "5733", "5735", "5941", "5942", "5945", "5995", "7829", "7941"] },
+    { "category": "Beauty and personal care", "codes": ["5977", "7230", "7297", "7298"] },
+    { "category": "Electronics", "sites": ["Croma", "Reliance Retail", "Vijay Sales"], "codes": ["1731", "5045", "5046", "5065", "5099", "5722", "5732", "5734", "5946", "7372", "7622", "7623", "7629", "7631"] },
+    { "category": "Cabs and car hire", "sites": ["Ola", "Uber", "Zoom"], "codes": ["4111", "4121", "5511", "5521", "7512"] },
+    { "category": "Travel", "sites": ["EaseMyTrip", "Ibibo", "Ixigo", "Paytm Travel", "Yatra"], "codes": ["4111", "4112", "4121", "4131", "4722", "7011"] }
+  ],
+  "always": ["Swiggy", "Amazon", "Flipkart", "Nykaa", "Cleartrip", "Ajio", "Netflix", "Hotstar", "BookMyShow", "Meesho"]
+}

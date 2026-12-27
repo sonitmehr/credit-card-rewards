@@ -75,8 +75,8 @@ def get_merchants_from_db():
     try:
         merchants = merchants_collection.find({"status": "approved"})
         for merchant in merchants:
-            merchants_map[merchant["name"]] = merchant["mode"]
-        print(f"Successfully loaded {len(merchants_map)} merchants from MongoDB")
+            merchants_map.setdefault(merchant.get("list"), {})[merchant["name"]] = merchant["mode"]
+        print(f"Successfully loaded {sum(map(len, merchants_map.values()))} merchants from MongoDB")
     except Exception as e:
         print(f"MongoDB query failed: {str(e)}")
         print("Falling back to CSV file...")
@@ -103,7 +103,7 @@ def load_merchants_from_csv_fallback():
     except Exception as e:
         print(f"Error loading CSV fallback: {str(e)}")
     
-    return merchants_map
+    return {None: merchants_map}
 
 def get_mccs_from_db():
     """
@@ -112,12 +112,15 @@ def get_mccs_from_db():
     if not client or merchants_collection is None:
         return {}
     try:
-        return {m["name"]: m["mcc"] for m in merchants_collection.find({"mcc": {"$exists": True}})}
+        mccs = {}
+        for merchant in merchants_collection.find({"mcc": {"$exists": True}}):
+            mccs.setdefault(merchant.get("list"), {})[merchant["name"]] = merchant["mcc"]
+        return mccs
     except Exception as e:
         print(f"Could not load MCCs: {str(e)}")
         return {}
 
-def save_merchant_for_approval(merchant_name, mode, action_type="new", user_ip="unknown", mcc=""):
+def save_merchant_for_approval(merchant_name, mode, action_type="new", user_ip="unknown", mcc="", merchant_list=None):
     """
     Save merchant change for admin approval.
     Returns False if MongoDB is unavailable (graceful degradation).
@@ -139,6 +142,8 @@ def save_merchant_for_approval(merchant_name, mode, action_type="new", user_ip="
         }
         if mcc:
             approval_doc["mcc"] = mcc
+        if merchant_list:
+            approval_doc["list"] = merchant_list
         admin_collection.insert_one(approval_doc)
         return True
     except Exception as e:
@@ -181,7 +186,11 @@ def approve_merchant(approval_id, admin_user="admin"):
             merchant_doc["mcc"] = [mcc]
         
         # Check if merchant exists
-        existing_merchant = merchants_collection.find_one({"name": approval["merchant_name"]})
+        merchant_list = approval.get("list")
+        if merchant_list:
+            merchant_doc["list"] = merchant_list
+        same_merchant = {"name": approval["merchant_name"], "list": merchant_list}
+        existing_merchant = merchants_collection.find_one(same_merchant)
         if existing_merchant:
             # Add to history
             history_entry = {
@@ -191,7 +200,7 @@ def approve_merchant(approval_id, admin_user="admin"):
                 "updated_at": {"$date": {"$numberLong": str(int(__import__('time').time() * 1000))}}
             }
             merchants_collection.update_one(
-                {"name": approval["merchant_name"]},
+                same_merchant,
                 {
                     "$set": {
                         "mode": approval["mode"],
@@ -254,7 +263,7 @@ def initialize_merchants_from_csv(csv_path):
     
     try:
         # Check if collection already has data
-        if merchants_collection.count_documents({}) > 0:
+        if merchants_collection.count_documents({"list": None}) > 0:
             print("Merchants collection already initialized")
             return True
         

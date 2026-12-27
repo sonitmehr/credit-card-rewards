@@ -8,14 +8,29 @@ const engravings = { hero: new Engraving($('heroEngraving')), result: new Engrav
 let statement = null;      // what the server read from the PDF
 let rows = [];             // one per transaction: { txn, mode, person, ...its elements }
 let people = ['User'];
-let merchantModes = [];    // [name in lower case, mode], longest name first
+let merchantModes = [];    // [name in lower case, mode], longest name first. The mode is '' if the bank doesn't always pay the same.
 let merchantMccs = [];     // [name in lower case, list of MCCs], longest name first
 let mccs = {};             // code: [what it covers, search words]
-const excludedFor = Object.fromEntries(CARD.excluded.flatMap(group => group.codes.map(code => [code, group.category])));
+const excludedFor = Object.fromEntries((CARD.excluded ?? []).flatMap(group => group.codes.map(code => [code, group.category])));
+const selectedFor = {};     // code: the groups it's in, on cards that pay their "ON" rate only for certain codes
+for (const group of CARD.selected ?? []) for (const code of group.codes) (selectedFor[code] ??= []).push(group);
 
-const rupees = amount => (amount < 0 ? '−₹' : '₹') + Math.abs(amount).toLocaleString('en-IN');
+// Lists are filtered by percent, because a card can pay the same for different things, such as 5% on Swiggy and on other sites
+const percentOf = mode => `${CARD.rates[mode].percent}%`;
+const PERCENTS = [...new Set(Object.keys(CARD.rates).map(percentOf))].sort((a, b) => parseFloat(b) - parseFloat(a));
+const percentLabels = Object.fromEntries(PERCENTS.map(percent => [percent, percent]));
+
+const rupees = amount => (amount < 0 ? '−₹' : '₹') + Math.abs(amount).toLocaleString('en-IN', { minimumFractionDigits: Number.isInteger(amount) ? 0 : 2, maximumFractionDigits: 2 });
 const mccLines = codes => codes.map(code => mccLine(code, mccs[code]?.[0]));
 const lettersIn = text => (text.match(/[\p{L}\p{N}]/gu) || []).length;
+const bare = text => text.toLowerCase().replace(/\s+/g, '');
+
+/** A merchant's name as printed. HDFC Bank puts the city right behind it, so that gets a lighter colour. */
+const CITY = /^(.*\S)(www\..*|https?:.*|(?:navi )?mumbai|(?:new )?delhi|bangalore|bengaluru|gurgaon|gurugram|noida|hyderabad|chennai|pune|kolkata|ahmedabad|jaipur|thane)$/i;
+function printedName(name) {
+    const [, shop = name, city] = name.match(CITY) ?? [];
+    return h('span', { class: 'name' }, shop, city && h('span', { class: 'city' }, city));
+}
 
 const longestFirst = (a, b) => b[0].length - a[0].length;
 
@@ -33,7 +48,7 @@ function findMerchant(name, entries) {
 }
 
 const loaded = Promise.all([
-    fetch(BASE + '/get-merchants-map').then(reply => reply.json()).then(data => {
+    fetch(`${BASE}/get-merchants-map?card=${CARD.id}`).then(reply => reply.json()).then(data => {
         merchantModes = byLength(data.merchants_map);
         merchantMccs = byLength(data.mcc_map);
     }),
@@ -66,6 +81,37 @@ function followLink() {
 }
 addEventListener('hashchange', followLink);
 
+/* ---------- Choosing a card ---------- */
+
+const cardLinks = [...document.querySelectorAll('.cards [data-card]')];
+for (const link of cardLinks) {
+    if (link.href) link.addEventListener('click', () => { link.hash = location.hash; });  // carry a search over
+    else link.scrollIntoView({ block: 'nearest', inline: 'center' });  // the chosen card, where they don't all fit
+}
+
+/** Opens a statement, on its own card's page if that isn't this one. */
+async function openOn(cardId, ...opened) {
+    if (cardId === CARD.id) return openStatement(...opened);
+    const { href, textContent: name } = cardLinks.find(link => link.dataset.card === cardId);
+    try {
+        sessionStorage.setItem('statement', JSON.stringify(opened));
+        location.href = href;
+    } catch {  // the browser blocks storage
+        uploadProblem(`This is for the ${name.trim()} card. Choose that card at the top of the page, then open the file there.`);
+    }
+}
+
+/** The statement another card's page sent here, if any. */
+function sentHere() {
+    try {
+        const opened = JSON.parse(sessionStorage.getItem('statement'));
+        sessionStorage.removeItem('statement');
+        return opened;
+    } catch {
+        return null;  // the browser blocks storage
+    }
+}
+
 /* ---------- Opening a statement ---------- */
 
 const emptyDrop = { title: $('dropTitle').textContent, hint: $('dropHint').textContent };
@@ -86,7 +132,7 @@ function showChosenFile() {
 
 function chooseFile(file) {
     if (!file) return;
-    if (file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) return uploadProblem('That isn\'t a PDF. Choose the statement PDF that SBI Card emails you.');
+    if (file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) return uploadProblem(`That isn't a PDF. Choose the statement PDF that ${CARD.bank} emails you.`);
     if (file.size > LIMIT_MB * 1024 * 1024) return uploadProblem(`That file is over ${LIMIT_MB} MB, which is too big for a statement.`);
     chosenFile = file;
     uploadProblem('');
@@ -119,6 +165,7 @@ $('uploadForm').addEventListener('submit', async event => {
     event.preventDefault();
     if (!chosenFile) return uploadProblem('Choose your statement PDF first.');
     const form = new FormData(), button = $('parseBtn');
+    form.append('card', CARD.id);
     form.append('file', chosenFile);
     form.append('password', $('passwordInput').value);
     uploadProblem('');
@@ -130,7 +177,7 @@ $('uploadForm').addEventListener('submit', async event => {
         const result = await response.json();
         if (!result.success) throw new Error(result.error || 'Could not read that PDF.');
         await loaded;
-        await openStatement(result.data);
+        await openOn(result.card, result.data);
     } catch (error) {
         uploadProblem(error instanceof TypeError || error instanceof SyntaxError ? 'Could not reach the server. Check your connection and try again.' : error.message);
         if (/password/i.test(error.message)) $('passwordInput').select();
@@ -147,10 +194,11 @@ $('jsonFileInput').addEventListener('change', async event => {
     event.target.value = '';
     if (!file) return;
     try {
-        const { _savedSelections: selections, _doneByOptions: names, ...data } = JSON.parse(await file.text());
+        // Files saved before there was a choice of cards don't name theirs. They are all for the first one.
+        const { _card: cardId = cardLinks[0].dataset.card, _savedSelections: selections, _doneByOptions: names, ...data } = JSON.parse(await file.text());
         if (!Array.isArray(data['Transactions Details'])) throw new Error('no transactions');
         await loaded;
-        await openStatement(data, selections || [], names?.length ? names : ['User']);
+        await openOn(cardId, data, selections || [], names?.length ? names : ['User']);
     } catch {
         uploadProblem('That file isn\'t a check saved from this page.');
     }
@@ -164,22 +212,31 @@ function isoDate(text = '') {
     return `20${(year || '').slice(-2)}-${String(MONTHS.indexOf(month) + 1).padStart(2, '0')}-${day}`;
 }
 
-const paise = txn => Math.round(Math.abs(parseFloat(txn.Amount)) * 100);
-const isTooSmall = txn => paise(txn) < CARD.minimum * 100;
+/** A card's rule on a day. If a rule has changed, the card's file says from which day each value counts. */
+function onDay(rule, day) {
+    return typeof rule === 'object' ? Object.entries(rule).sort().reverse().find(([since]) => since <= day)?.[1] : rule;
+}
 
-/** Same rule as the Excel file: nothing under the minimum, and each transaction rounds down. Refunds count against you. */
-function cashbackOn({ txn, mode }) {
-    if (!mode || isTooSmall(txn)) return 0;
-    return Math.floor(paise(txn) * CARD.rates[mode] / 10000) * (txn.Type === 'C' ? -1 : 1) || 0;
+const paise = txn => Math.round(Math.abs(parseFloat(txn.Amount)) * 100);
+const minimumFor = ({ txn, mode }) => onDay(CARD.rates[mode]?.minimum, isoDate(txn['Transaction date']));
+const isTooSmall = row => paise(row.txn) < minimumFor(row) * 100;
+
+/** In paise. Same rule as the Excel file: nothing under the minimum, and each transaction is rounded. Refunds count against you. */
+function cashbackOn(row) {
+    if (!row.mode || isTooSmall(row)) return 0;
+    const cashback = paise(row.txn) * CARD.rates[row.mode].percent / 100;
+    return (CARD.whole_rupees ? Math.floor(cashback / 100) * 100 : Math.round(cashback)) * (row.txn.Type === 'C' ? -1 : 1) || 0;
 }
 
 async function openStatement(data, selections = [], names = ['User']) {
     statement = data;
     people = [...names];
-    const codeOf = Object.fromEntries(Object.entries(MODES).map(([code, mode]) => [mode.name, code]));
+    const codeOf = Object.fromEntries(Object.entries(CARD.rates).map(([code, rate]) => [rate.name, code]));
+    // HDFC Bank's statements show what some purchases were paid, which tells us about merchants that aren't on the list yet
+    const codePaying = percent => Object.keys(CARD.rates).findLast(code => CARD.rates[code].percent === percent);
     rows = data['Transactions Details'].map((txn, i) => ({
         txn,
-        mode: codeOf[selections[i]?.mode] || findMerchant(txn['Transaction Name'], merchantModes) || '',
+        mode: codeOf[selections[i]?.mode] || findMerchant(txn['Transaction Name'], merchantModes) || codePaying(txn['Cashback percent']) || '',
         person: people.includes(selections[i]?.done_by) ? selections[i].done_by : people[0],
     }));
     if (location.hash.startsWith('#lookup')) history.replaceState(null, '', '#statement');
@@ -201,13 +258,13 @@ function buildRow(row) {
     const { txn } = row, name = txn['Transaction Name'], isCredit = txn.Type === 'C';
     row.modeSelect = h('select', { 'data-mode': true, 'aria-label': `What ${name} earns`, onchange: () => setMode(row, row.modeSelect.value) },
         h('option', { value: '' }, 'Choose…'),
-        Object.entries(MODES).map(([code, mode]) => h('option', { value: code }, code === 'NO' ? 'Nothing' : `${CARD.rates[code]}% ${mode.where}`)));
+        Object.entries(CARD.rates).map(([code, rate]) => h('option', { value: code }, rate.percent ? `${rate.percent}% ${rate.where}` : 'Nothing')));
     row.modeSelect.value = row.mode;
     row.personSelect = h('select', { 'aria-label': `Who paid ${name}`, onchange: () => { row.person = row.personSelect.value; } });
     row.cashback = h('td', { class: 'number cashback' });
     row.node = h('tr', {},
         h('td', { class: 'date' }, txn['Transaction date'].replace(/ \d+$/, '')),
-        h('td', {}, h('span', { class: 'name' }, name), mccLines(findMerchant(name, merchantMccs) || [])),
+        h('td', {}, printedName(name), mccLines(findMerchant(name, merchantMccs) || [])),
         h('td', { class: isCredit ? 'number credit' : 'number' }, `₹${parseFloat(txn.Amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}${isCredit ? ' back' : ''}`),
         h('td', {}, row.modeSelect),
         row.cashback,
@@ -226,50 +283,91 @@ function setMode(row, mode) {
     update();
 }
 
-/** Recalculates everything that depends on what each purchase earns. */
+const filterFor = row => row.mode ? percentOf(row.mode) : 'missing';
+const sum = (items, amount) => items.reduce((total, item) => total + amount(item), 0);
+
+/** What to add under a purchase's cashback, if anything. */
+function noteOn(row) {
+    const { txn, mode } = row, paidOn = txn['Cashback date']?.replace(/ \d+$/, '');
+    if (paidOn) return `${txn.Type === 'C' ? 'taken back' : 'paid'} ${txn['Cashback percent'] === CARD.rates[mode]?.percent ? '' : `${txn['Cashback percent']}% on `}${paidOn}`;
+    if (CARD.rates[mode]?.percent && isTooSmall(row)) return `under ${rupees(minimumFor(row))}`;
+    return txn.Waiting && cashbackOn(row) ? 'on next statement' : '';
+}
+
+/** Recalculates everything that depends on what each purchase earns. Amounts are in paise, so they add up exactly. */
 function update() {
-    const earned = { ON: 0, OFF: 0 }, count = { all: rows.length, missing: 0, ON: 0, OFF: 0, NO: 0 };
+    const count = { all: rows.length, missing: 0, ...Object.fromEntries(PERCENTS.map(percent => [percent, 0])) };
     for (const row of rows) {
-        const cashback = cashbackOn(row);
-        if (row.mode in earned) earned[row.mode] += cashback;
-        count[row.mode || 'missing']++;
-        row.cashback.replaceChildren(row.mode ? rupees(cashback) : '', ...CARD.rates[row.mode] && isTooSmall(row.txn) ? [h('span', { class: 'note' }, `under ${rupees(CARD.minimum)}`)] : []);
+        const cashback = cashbackOn(row), note = noteOn(row);
+        count[filterFor(row)]++;
+        row.cashback.replaceChildren(row.mode ? rupees(cashback / 100) : '', ...note ? [h('span', { class: 'note' }, note)] : []);
         row.cashback.classList.toggle('none', !cashback);
         row.node.classList.toggle('is-missing', !row.mode);
     }
-    const caps = rows.map(row => isoDate(row.txn['Transaction date'])).sort().at(-1) >= CARD.caps.from ? CARD.caps : null;
-    const paid = mode => caps ? Math.min(caps[mode], earned[mode]) : earned[mode];
-    const expected = paid('ON') + paid('OFF');
-    const received = /\d/.test(statement['Cashback amount'] ?? '') ? Number(String(statement['Cashback amount']).replace(/,/g, '')) : null;
 
-    engravings.result.show(rupees(received ?? expected));
+    // SBI Card prints one total. HDFC Bank prints every payment, and those for a statement's last purchases come on the next one.
+    const payments = statement['Cashback credits'] ?? [], early = payments.filter(payment => payment.Earlier);
+    const amountOf = payment => paise(payment) * (payment.Type === 'C' ? 1 : -1);
+    const lastDay = rows.map(row => isoDate(row.txn['Transaction date'])).sort().at(-1);
+    const limits = CARD.limits.map(({ name, rates, most }) => {
+        const percents = rates.map(mode => CARD.rates[mode].percent), limit = (onDay(most, lastDay) ?? Infinity) * 100;
+        const mine = rows.filter(row => rates.includes(row.mode)), before = sum(early.filter(payment => percents.includes(payment.Percent)), amountOf);
+        const now = sum(mine.filter(row => !row.txn.Waiting), cashbackOn), later = sum(mine.filter(row => row.txn.Waiting), cashbackOn);
+        return { label: `${name[0].toUpperCase()}${name.slice(1)}, ${percents[0]}%`, limit, used: before + now, now: Math.min(limit - before, now), later: Math.min(limit, later) };
+    });
+    const totals = { expected: sum(limits, limit => limit.now), coming: sum(limits, limit => limit.later), earlier: sum(early, amountOf) };
+    const received = /\d/.test(statement['Cashback amount'] ?? '') ? Math.round(Number(String(statement['Cashback amount']).replace(/,/g, '')) * 100) : null;
+
+    engravings.result.show(rupees((received ?? totals.expected) / 100));
     $('cardLabel').textContent = received === null ? 'Cashback expected' : 'Cashback received';
-    const gap = expected - received, shows = `You should have earned ${rupees(expected)}. Your statement shows ${rupees(received ?? 0)}.`;
-    const [title, detail] = count.missing ? [`Pick what ${plural(count.missing, 'purchase')} earned`, `These merchants aren't on the list yet. Everything else should have earned ${rupees(expected)}.`]
-        : received === null ? [`You should get ${rupees(expected)}`, 'This statement doesn\'t show a cashback amount to compare with.']
-        : gap === 0 ? ['Your cashback adds up', `You should have earned ${rupees(expected)}, and that's what your statement shows.`]
-        : gap > 0 ? [`${rupees(gap)} less than expected`, `${shows} Purchases on EMI earn nothing, which can explain a gap.`]
-        : [`${rupees(-gap)} more than expected`, shows];
+    const varies = rows.some(row => !row.mode && findMerchant(row.txn['Transaction Name'], merchantModes) === '');
+    const [title, detail] = verdict({ ...totals, received, missing: count.missing, varies });
     $('verdict').textContent = title;
     $('verdictDetail').textContent = detail;
-    $('meters').replaceChildren(...['ON', 'OFF'].map(mode => h('div', { class: 'meter' },
-        h('p', {}, h('strong', {}, `${MODES[mode].name}, ${CARD.rates[mode]}%`),
-            h('span', {}, !caps ? rupees(earned[mode]) : earned[mode] > caps[mode] ? `${rupees(caps[mode])} limit reached` : `${rupees(earned[mode])} of ${rupees(caps[mode])}`)),
-        caps && h('div', { class: 'meter__track', 'aria-hidden': 'true' }, h('div', { class: 'meter__fill', style: `width: ${Math.max(0, Math.min(100, earned[mode] / caps[mode] * 100))}%` })))));
+    $('meters').replaceChildren(...limits.map(({ label, limit, used }) => h('div', { class: 'meter' },
+        h('p', {}, h('strong', {}, label),
+            h('span', {}, limit === Infinity ? rupees(used / 100) : used > limit ? `${rupees(limit / 100)} limit reached` : `${rupees(used / 100)} of ${rupees(limit / 100)}`)),
+        limit < Infinity && h('div', { class: 'meter__track', 'aria-hidden': 'true' }, h('div', { class: 'meter__fill', style: `width: ${Math.max(0, Math.min(100, used / limit * 100))}%` })))));
 
-    const labels = { all: 'All', missing: 'To pick', ON: `${CARD.rates.ON}%`, OFF: `${CARD.rates.OFF}%`, NO: '0%' };
     const active = $('rowFilters').dataset.active || 'all';
-    $('rowFilters').replaceChildren(...filterChips(labels, count, active, filterRows));
+    $('rowFilters').replaceChildren(...filterChips({ all: 'All', missing: 'To pick', ...percentLabels }, count, active, filterRows));
 
     const changes = merchantChanges();
     $('shareBar').hidden = !changes.length;
     $('shareCount').textContent = `${plural(changes.length, 'merchant')} to share.`;
 }
 
+/** The headline above the transactions, and the sentences under it. */
+function verdict({ expected, received, earlier, coming, missing, varies }) {
+    const money = amount => rupees(amount / 100), listsPayments = !!statement['Cashback credits'], got = received - earlier, gap = expected - got;
+    const soFar = listsPayments ? ' so far' : '', shows = `You should have earned ${money(expected)}${soFar}. Your statement shows ${money(got)}.`;
+    const more = [
+        earlier && `The other ${money(earlier)} on it was for your last statement's purchases.`,
+        coming && `${money(coming)} more should come on your next statement.`,
+        statement.Complete === false && 'Some rows in this PDF couldn\'t be read, so this may be off.',
+    ].filter(Boolean);
+    const say = (title, ...sentences) => [title, [...sentences, ...more].join(' ')];
+
+    if (missing) {
+        const why = varies ? `${CARD.bank} doesn't always pay the same for ${missing === 1 ? 'that merchant' : 'some of those merchants'}.`
+            : `${missing === 1 ? 'That merchant isn\'t' : 'Those merchants aren\'t'} on the list yet.`;
+        return [`Pick what ${plural(missing, 'purchase')} earned`, `${why} Everything else should have earned ${money(expected + coming)}.`];
+    }
+    if (received === null) return [`You should get ${money(expected)}`, 'This statement doesn\'t show a cashback amount to compare with.'];
+    if (gap === 0 && rows.every(row => row.txn.Waiting)) {
+        const when = statement['Paid monthly'] ? `Until April 2026, ${CARD.bank} paid cashback one statement later.` : `${CARD.bank} pays a few days after each purchase.`;
+        return [`${money(coming)} should come on your next statement`, `${when}${earlier ? ` The ${money(earlier)} on this one was for the purchases before it.` : ''}`];
+    }
+    if (gap === 0) return say('Your cashback adds up', `You should have earned ${money(expected)}${soFar}, and that's what your statement shows.`);
+    if (Math.abs(gap) < 100) return say('Your cashback adds up', shows);  // banks can round by a few paise
+    if (gap < 0) return say(`${money(-gap)} more than expected`, shows);
+    return say(`${money(gap)} less than expected`, shows, listsPayments ? 'Purchases below with no payment date can explain a gap.' : 'Purchases on EMI earn nothing, which can explain a gap.');
+}
+
 /** Rows stay put while you edit them. They are only filtered again when you pick a filter. */
 function filterRows(key) {
     $('rowFilters').dataset.active = key;
-    for (const row of rows) row.node.hidden = key !== 'all' && (row.mode || 'missing') !== key;
+    for (const row of rows) row.node.hidden = key !== 'all' && filterFor(row) !== key;
     update();
 }
 
@@ -324,8 +422,8 @@ function save(blob, extension) {
 }
 
 $('saveBtn').addEventListener('click', () => {
-    const selections = rows.map(row => ({ mode: MODES[row.mode]?.name || '', done_by: row.person }));
-    save(new Blob([JSON.stringify({ ...statement, _savedSelections: selections, _doneByOptions: people }, null, 2)], { type: 'application/json' }), 'json');
+    const selections = rows.map(row => ({ mode: CARD.rates[row.mode]?.name || '', done_by: row.person }));
+    save(new Blob([JSON.stringify({ ...statement, _card: CARD.id, _savedSelections: selections, _doneByOptions: people }, null, 2)], { type: 'application/json' }), 'json');
     toast('Saved to your downloads. Open it from the first page to carry on.');
 });
 
@@ -349,8 +447,10 @@ async function downloadExcel() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                transactions: rows.map(row => ({ ...row.txn, mode: MODES[row.mode].name, done_by: row.person })),
+                card: CARD.id,
+                transactions: rows.map(row => ({ ...row.txn, mode: CARD.rates[row.mode].name, done_by: row.person })),
                 cashback: statement['Cashback amount'] || 0,
+                payments: statement['Cashback credits'],
                 customer_name: statement['Customer name'] || '',
                 total_amount_due: statement['Total amount due'] || 0,
             }),
@@ -371,9 +471,10 @@ function merchantChanges() {
     const changes = new Map();
     for (const { txn, mode } of rows) {
         const name = txn['Transaction Name'].trim(), known = findMerchant(name, merchantModes);
-        if (mode && mode !== known && lettersIn(name) >= 3 && !changes.has(name.toLowerCase())) {
-            changes.set(name.toLowerCase(), { merchant_name: name, mode, known, action_type: known ? 'update' : 'new' });
-        }
+        if (!mode || known === '' || lettersIn(name) < 3 || changes.has(name.toLowerCase())) continue;
+        // Where the list has every way a brand is printed, one it doesn't have yet is worth sharing too
+        const isNew = !known || (CARD.brands && !merchantModes.some(([entry]) => bare(entry) === bare(name)));
+        if (mode !== known || isNew) changes.set(name.toLowerCase(), { merchant_name: name, mode, known: mode === known ? null : known, action_type: isNew ? 'new' : 'update' });
     }
     return [...changes.values()];
 }
@@ -387,7 +488,7 @@ function openShare(withExcel) {
     $('shareSend').textContent = withExcel ? 'Share and download' : 'Send for review';
     $('shareSkip').textContent = withExcel ? 'Just download' : 'Cancel';
     $('shareError').hidden = true;
-    $('shareList').replaceChildren(...changes.map(change => h('li', {}, h('span', { class: 'name' }, change.merchant_name),
+    $('shareList').replaceChildren(...changes.map(change => h('li', {}, printedName(change.merchant_name),
         h('span', {}, change.known ? [rateLabel(change.known), ' → '] : 'New ', rateLabel(change.mode)))));
     $('shareDialog').showModal();
 }
@@ -401,7 +502,7 @@ $('shareSend').addEventListener('click', async () => {
     const changes = merchantChanges();
     $('shareSend').disabled = true;
     try {
-        await post('/save-merchant-changes', { changes });
+        await post('/save-merchant-changes', { card: CARD.id, changes });
         // Count them as known here, so this page stops asking about them
         merchantModes = [...changes.map(change => [tidy(change.merchant_name), change.mode]), ...merchantModes].sort(longestFirst);
         update();
@@ -425,40 +526,62 @@ async function loadDirectory() {
     if (directory) return search();
     try {
         await loaded;
-        const data = await (await fetch(BASE + '/api/merchants/all')).json();
+        const data = await (await fetch(`${BASE}/api/merchants/all?card=${CARD.id}`)).json();
         if (!data.success) throw new Error(data.error);
-        directory = data.merchants.filter(merchant => lettersIn(merchant.name) >= 3 && merchant.mode in MODES);
+        // Most have one mode. A brand's last entry has parts instead of a name, and stands for every other name with one of those in it.
+        directory = data.merchants.map(merchant => ({ ...merchant, modes: [merchant.mode].flat() }))
+            .filter(merchant => (merchant.parts || lettersIn(merchant.name) >= 3) && merchant.modes.every(mode => mode in CARD.rates));
         search();
     } catch {
         $('merchantsBody').replaceChildren(h('tr', {}, h('td', { colspan: 3, class: 'empty' }, 'Could not load the merchants. ', h('button', { class: 'link', type: 'button', onclick: loadDirectory }, 'Try again'))));
     }
 }
 
-const rateOfCode = code => code in excludedFor ? 0 : CARD.rates.ON;
+const listOf = (names, type = 'conjunction') => new Intl.ListFormat('en-GB', { type }).format(names);  // "Ola, Uber and Zoom"
+const countOf = merchants => merchants.filter(merchant => !merchant.parts).length || merchants.length;
+const textOf = merchant => tidy([merchant.name, merchant.brand, ...merchant.parts ?? []].join(' '));
+const modesOfCode = code => code in excludedFor ? ['NO'] : !CARD.selected || code in selectedFor ? ['ON', 'OFF'] : ['OFF'];
+const rateOfCode = code => CARD.rates[modesOfCode(code)[0]].percent;
+const sitesFor = code => (selectedFor[code] ?? []).flatMap(group => group.sites ?? []);
+const wordsFor = code => tidy([...mccs[code], excludedFor[code], ...(selectedFor[code] ?? []).map(group => group.category), ...sitesFor(code)].join(' '));
+
+/** "5% online or 1% offline" */
+function earningsOf(code) {
+    const modes = modesOfCode(code);
+    if (modes.length > 1) return modes.map(mode => `${percentOf(mode)} ${CARD.rates[mode].where}`).join(' or ');
+    return `${percentOf('OFF')}, or ${percentOf('ON')} on sites such as ${listOf(CARD.always.slice(0, 2))}`;
+}
 
 function search(keepPanel = false) {
     if (!directory) return;
     const query = tidy($('searchInput').value), words = query.split(' '), isCode = /^\d{3,4}$/.test(query);
-    const found = directory.filter(merchant => tidy(merchant.name).includes(query) || merchant.mcc.includes(query));
-    const codes = !query ? [] : Object.keys(mccs).filter(code => {
-        const about = `${mccs[code].join(' ')} ${excludedFor[code] || ''}`.toLowerCase();
-        return /^\d+$/.test(query) ? code.startsWith(query) : words.every(word => about.includes(word));
+    let found = directory.filter(merchant => textOf(merchant).includes(query) || merchant.mcc.includes(query)
+        || (query.length > 9 && bare(merchant.name).includes(bare(query))));  // older statements have a space before the city
+    const codes = !query || !CARD.excluded ? [] : Object.keys(mccs).filter(code => {
+        if (/^\d+$/.test(query)) return code.startsWith(query);
+        const about = wordsFor(code);
+        return words.every(word => about.includes(word) || about.includes(word.replace(/y$/, 'ies')));  // "pharmacy" finds "Pharmacies"
     });
+    // A name copied from a statement can be longer than the one on the list. The longest match wins, as it does for statements.
+    if (!found.length && !codes.length) {
+        const match = findMerchant(query, directory.flatMap(merchant => (merchant.parts ?? [merchant.name]).map(name => [tidy(name), merchant])).sort(longestFirst));
+        if (match) found = [match];
+    }
     if (!keepPanel && query) panel = isCode || (!found.length && codes.length) ? 'codes' : 'merchants';
 
-    const groups = { all: found, ON: found.filter(m => m.mode === 'ON'), OFF: found.filter(m => m.mode === 'OFF'), NO: found.filter(m => m.mode === 'NO'), review: found.filter(m => m.status === 'pending' || m.has_pending_update) };
+    const groups = { all: found, ...Object.fromEntries(PERCENTS.map(percent => [percent, found.filter(m => m.modes.map(percentOf).includes(percent))])), review: found.filter(m => m.status === 'pending' || m.has_pending_update) };
     if (!groups[rateFilter].length) rateFilter = 'all';
     matches = groups[rateFilter];
     shownCount = PAGE;
 
-    $('merchantCount').textContent = found.length.toLocaleString('en-IN');
+    $('merchantCount').textContent = countOf(found).toLocaleString('en-IN');
     $('codeCount').textContent = (query ? codes.length : Object.keys(mccs).length).toLocaleString('en-IN');
     $('showMerchants').setAttribute('aria-pressed', panel === 'merchants');
     $('showCodes').setAttribute('aria-pressed', panel === 'codes');
     $('merchantsPanel').hidden = $('rateFilters').hidden = $('addMerchant').hidden = panel !== 'merchants';
     $('codesPanel').hidden = panel !== 'codes';
-    const labels = { all: 'All', ON: `${CARD.rates.ON}%`, OFF: `${CARD.rates.OFF}%`, NO: '0%', review: 'In review' };
-    const counts = Object.fromEntries(Object.entries(groups).map(([key, group]) => [key, group.length]));
+    const labels = { all: 'All', ...percentLabels, review: 'In review' };
+    const counts = Object.fromEntries(Object.entries(groups).map(([key, group]) => [key, countOf(group)]));
     $('rateFilters').replaceChildren(...found.length ? filterChips(labels, counts, rateFilter, key => { rateFilter = key; search(true); }) : []);
 
     renderMerchants();
@@ -468,43 +591,58 @@ function search(keepPanel = false) {
 }
 
 function answer(query, found, codes) {
-    const rates = panel === 'codes' ? codes.map(rateOfCode) : found.map(merchant => CARD.rates[merchant.mode]);
-    const low = Math.min(...rates), high = Math.max(...rates);
-    let text = `${plural(directory.length, 'merchant')} as reported by cardholders, and SBI Card's rules for ${Object.keys(mccs).length} MCCs.`;
+    const rates = panel === 'codes' ? codes.map(rateOfCode) : found.flatMap(merchant => merchant.modes.map(mode => CARD.rates[mode].percent));
+    const low = Math.min(...rates), high = Math.max(...rates), count = countOf(found);
+    const all = plural(countOf(directory), CARD.brands ? 'merchant name' : 'merchant');
+    let text = !CARD.excluded ? `${all} so far. Add the ones on your statements to help others.`
+        : `${all} ${CARD.list ? 'so far' : 'as reported by cardholders'}, and ${CARD.bank}'s rules for ${Object.keys(mccs).length} MCCs.`;
     if (query && !rates.length) text = 'Nothing matches. Try the name as it\'s printed on your statement.';
     else if (query && panel === 'merchants') {
-        text = rates.length === 1 ? `The one match earns ${high ? `${high}%` : 'nothing'}.`
-            : low === high ? `All ${rates.length} matches earn ${high ? `${high}%` : 'nothing'}.`
-            : `${rates.length} matches, earning from ${low}% to ${high}%. Compare the name on your statement.`;
+        text = count === 1 ? (low === high ? `The one match earns ${high ? `${high}%` : 'nothing'}.` : `The one match has earned both ${low}% and ${high}%.`)
+            : low === high ? `All ${count} matches earn ${high ? `${high}%` : 'nothing'}.`
+            : `${count} matches, earning from ${low}% to ${high}%. Compare the name on your statement.`;
     } else if (query) {
-        const excluded = codes.filter(code => code in excludedFor).length;
-        text = codes.length === 1 ? (excluded ? `${codes[0]} earns nothing. SBI Card excludes it under “${excludedFor[codes[0]]}”.` : `${codes[0]} earns ${CARD.rates.ON}% online or ${CARD.rates.OFF}% offline.`)
-            : !excluded ? `All ${codes.length} matching codes earn ${CARD.rates.ON}% online or ${CARD.rates.OFF}% offline.`
+        const excluded = codes.filter(code => code in excludedFor).length, selected = codes.filter(code => code in selectedFor).length;
+        const some = [[excluded, excluded === 1 ? 'earns nothing' : 'earn nothing'], [selected, `can earn ${percentOf('ON')}`]].filter(([count]) => count);
+        text = codes.length === 1 ? (excluded ? `${codes[0]} earns nothing. ${CARD.bank} excludes it under “${excludedFor[codes[0]]}”.` : `${codes[0]} earns ${earningsOf(codes[0])}.`)
             : excluded === codes.length ? `None of the ${codes.length} matching codes earn cashback.`
-            : `${codes.length} codes match. ${excluded} of them earn nothing.`;
+            : !excluded && (!selected || selected === codes.length) ? `All ${codes.length} matching codes earn ${earningsOf(codes[0])}.`
+            : `${codes.length} codes match. ${listOf(some.map(([count, earns], i) => `${count}${i ? '' : ' of them'} ${earns}`))}.`;
     }
     $('answer').textContent = text;
-    engravings.lookup.show(!query ? `${CARD.rates.ON}%` : !rates.length ? '?' : low === high ? `${high}%` : `${low}–${high}%`);
+    engravings.lookup.show(!query ? `${CARD.best}%` : !rates.length ? '?' : low === high ? `${high}%` : `${low}–${high}%`);
+}
+
+function merchantRow(merchant) {
+    const { name, parts, brand, seen_on: bank, modes } = merchant, hasNames = directory.some(other => other.brand === brand && other.name);
+    return h('tr', {},
+        h('td', {}, parts ? `Any ${hasNames ? 'other ' : ''}name with ${listOf(parts, 'disjunction')}` : printedName(name),
+            bank && bank !== CARD.bank && h('span', { class: 'tag' }, bank), mccLines(merchant.mcc),
+            merchant.status === 'pending' && h('span', { class: 'note' }, 'New, waiting for review'),
+            merchant.has_pending_update && h('span', { class: 'note' }, 'A change is waiting for review')),
+        h('td', {}, modes.flatMap((mode, i) => [i > 0 && ' or ', rateLabel(mode)]), modes.length === 1 && ` ${CARD.rates[modes[0]].where}`),
+        h('td', {}, !parts && h('button', { class: 'link', type: 'button', 'aria-label': `Suggest a change to ${name}`, onclick: () => openSuggest(merchant) }, 'Suggest a change')));
 }
 
 function renderMerchants() {
-    const list = matches.slice(0, shownCount).map(merchant => h('tr', {},
-        h('td', {}, h('span', { class: 'name' }, merchant.name), mccLines(merchant.mcc),
-            merchant.status === 'pending' && h('span', { class: 'note' }, 'New, waiting for review'),
-            merchant.has_pending_update && h('span', { class: 'note' }, 'A change is waiting for review')),
-        h('td', {}, rateLabel(merchant.mode), ` ${MODES[merchant.mode].where}`),
-        h('td', {}, h('button', { class: 'link', type: 'button', 'aria-label': `Suggest a change to ${merchant.name}`, onclick: () => openSuggest(merchant) }, 'Suggest a change'))));
+    const list = matches.slice(0, shownCount).flatMap((merchant, i) => [
+        merchant.brand !== matches[i - 1]?.brand && h('tr', { class: 'group' }, h('th', { colspan: 3, scope: 'rowgroup' }, merchant.brand ?? 'Other merchants',
+            merchant.modes.length > 1 && h('span', { class: 'note' }, `${CARD.bank} has paid both ${listOf(merchant.modes.map(percentOf))}, depending on the purchase.`))),
+        merchantRow(merchant)]).filter(Boolean);
     $('merchantsBody').replaceChildren(...list.length ? list : [h('tr', {}, h('td', { colspan: 3, class: 'empty' }, 'No merchant matches. ', h('button', { class: 'link', type: 'button', onclick: () => openSuggest() }, 'Add it')))]);
     $('moreMerchants').hidden = matches.length <= shownCount;
 }
 
 function renderCodes(query, codes) {
-    $('excludedCodes').hidden = !!query;
+    $('codeRules').hidden = !!query;
     $('codesTable').hidden = !query;
     codes.sort((a, b) => rateOfCode(a) - rateOfCode(b) || a.localeCompare(b));
-    $('codesBody').replaceChildren(...codes.length ? codes.map(code => h('tr', {}, h('td', {}, code), h('td', {}, mccs[code][0]),
-        h('td', {}, code in excludedFor ? [rateLabel('NO'), h('span', { class: 'kind' }, ` ${excludedFor[code]}`)] : [rateLabel('ON'), h('span', { class: 'kind' }, ' online  '), rateLabel('OFF'), h('span', { class: 'kind' }, ' offline')])))
-        : [h('tr', {}, h('td', { colspan: 3, class: 'empty' }, 'No MCC matches.'))]);
+    $('codesBody').replaceChildren(...codes.length ? codes.map(code => {
+        const modes = modesOfCode(code), sites = sitesFor(code), kindOf = mode => mode === 'NO' ? excludedFor[code] : modes.length > 1 ? CARD.rates[mode].where : '';
+        return h('tr', {}, h('td', {}, code),
+            h('td', {}, mccs[code][0], sites.length > 0 && h('span', { class: 'note' }, `${percentOf('ON')} on ${listOf(sites)}`)),
+            h('td', {}, modes.flatMap(mode => [rateLabel(mode), h('span', { class: 'kind' }, ` ${kindOf(mode)}  `)])));
+    }) : [h('tr', {}, h('td', { colspan: 3, class: 'empty' }, 'No MCC matches.'))]);
 }
 
 let typing;
@@ -534,7 +672,7 @@ function openSuggest(merchant = null) {
     $('suggestTitle').textContent = merchant ? 'Suggest a change' : 'Add a merchant';
     $('suggestName').value = merchant?.name ?? '';
     $('suggestName').readOnly = !!merchant;
-    if (merchant) $('suggestForm').elements.mode.value = merchant.mode;
+    if (merchant?.modes.length === 1) $('suggestForm').elements.mode.value = merchant.modes[0];
     $('suggestError').hidden = true;
     describeMcc();
     $('suggestDialog').showModal();
@@ -553,16 +691,16 @@ $('suggestForm').addEventListener('submit', async event => {
     const problem = lettersIn(name) < 3 ? 'Type the merchant name as it\'s printed on your statement.'
         : !mode ? 'Pick what the purchase earned.'
         : mcc && !(mcc in mccs) ? `${mcc} isn't an MCC we know. Leave it empty if you're not sure.`
-        : suggesting?.mode === mode && (!mcc || suggesting.mcc.includes(mcc)) ? 'The list already says that. Change what it earns, or add an MCC.' : '';
+        : suggesting?.modes.every(known => known === mode) && (!mcc || suggesting.mcc.includes(mcc)) ? 'The list already says that. Change what it earns, or add an MCC.' : '';
     $('suggestError').textContent = problem;
     $('suggestError').hidden = !problem;
     if (problem) return;
     const button = form.querySelector('[type=submit]');
     button.disabled = true;
     try {
-        await post('/save-merchant-changes', { changes: [{ merchant_name: name, mode, mcc, action_type: suggesting ? 'update' : 'new' }] });
+        await post('/save-merchant-changes', { card: CARD.id, changes: [{ merchant_name: name, mode, mcc, action_type: suggesting ? 'update' : 'new' }] });
         if (suggesting) suggesting.has_pending_update = true;
-        else directory.unshift({ name, mode, mcc: mcc ? [mcc] : [], status: 'pending' });
+        else directory.unshift({ name, modes: [mode], mcc: mcc ? [mcc] : [], status: 'pending' });
         search(true);
         $('suggestDialog').close();
         toast('Sent for review. Thank you.');
@@ -574,4 +712,7 @@ $('suggestForm').addEventListener('submit', async event => {
     }
 });
 
-followLink();
+const opened = sentHere();
+if (opened) {
+    loaded.then(() => openStatement(...opened)).then(() => toast(`This is a statement for the ${CARD.short} card, so it opened here.`));
+} else followLink();

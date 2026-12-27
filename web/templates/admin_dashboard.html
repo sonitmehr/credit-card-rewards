@@ -65,6 +65,7 @@
 {% block scripts %}
 <script>
     const APPROVALS = {{ approvals|tojson }};
+    const CARDS = {{ cards|tojson }};
 </script>
 <script src="{{ asset('engraving.js') }}"></script>
 <script src="{{ asset('admin.js') }}"></script>

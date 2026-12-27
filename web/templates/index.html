@@ -1,29 +1,51 @@
 {% extends 'base.html' %}
 {% macro rupees(amount) %}₹{{ '{:,}'.format(amount) }}{% endmacro %}
+{% macro listed(names) %}{{ names[:-1]|join(', ') }} and {{ names[-1] }}{% endmacro %}
+{% macro code_groups(groups) %}
+                    <dl class="code-groups">
+                        {% for group in groups %}
+                        <div>
+                            <dt>{{ group.category }}{% if group.sites or group.since %} <span class="note">{% if group.sites %}{{ listed(group.sites) }}{% else %}since {{ group.since }}{% endif %}</span>{% endif %}</dt>
+                            <dd>{% for code in group.codes %}<button class="code" type="button" data-code="{{ code }}">{{ code }}</button>{% endfor %}</dd>
+                        </div>
+                        {% endfor %}
+                    </dl>
+{%- endmacro %}
 
 {% block view %}start{% endblock %}
 
 {% block preview %}{% if site_url %}
+    {%- set page_url = full_url(url_for('index', card_id=card.id)).rstrip('/') %}
 
     <!-- What other sites show when someone shares a link -->
-    <link rel="canonical" href="{{ site_url }}">
+    <link rel="canonical" href="{{ page_url }}">
     <meta property="og:type" content="website">
-    <meta property="og:url" content="{{ site_url }}">
+    <meta property="og:url" content="{{ page_url }}">
     <meta property="og:title" content="{{ self.title() }}">
     <meta property="og:description" content="{{ self.description() }}">
+    {%- if card.id == main_card.id %}
     <meta property="og:image" content="{{ full_url(asset('preview.png')) }}">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
     <meta property="og:image:alt" content="Did you get all your cashback? A violet card with 5% engraved in yellow lines.">
     <meta name="twitter:card" content="summary_large_image">
+    {%- endif %}
 {%- endif %}{% endblock %}
 
 {% block home %}#statement{% endblock %}
 
 {% block nav %}
-<nav aria-label="Main">
+<nav class="cards" aria-label="Card">
+    {% for choice in cards %}
+    <a {% if choice.id == card.id %}aria-current="page"{% else %}href="{{ url_for('index', card_id=choice.id) }}"{% endif %} data-card="{{ choice.id }}" style="--card: {{ choice.color }}">
+        <svg viewBox="0 0 30 22" aria-hidden="true"><rect width="30" height="22" rx="4.5"/><path d="M4 17 26 9.8M4 12.4 26 5.2"/></svg>
+        {{ choice.short }}
+    </a>
+    {% endfor %}
+</nav>
+<nav class="tabs" aria-label="Main">
     <a href="#statement" data-tab="statement">Statement</a>
-    <a href="#lookup" data-tab="lookup">Merchants <span class="wide">and MCCs</span></a>
+    <a href="#lookup" data-tab="lookup">Merchants{% if card.excluded %} <span class="wide">and MCCs</span>{% endif %}</a>
 </nav>
 {% endblock %}
 
@@ -32,12 +54,12 @@
     <!-- Before a statement is opened: the whole first screen is the card -->
     <section class="view" id="startView">
         <div class="card hero">
-            <canvas class="engraving" id="heroEngraving" data-text="{{ card.rates.ON }}%" aria-hidden="true"></canvas>
+            <canvas class="engraving" id="heroEngraving" data-text="{{ card.best }}%" aria-hidden="true"></canvas>
             <div class="hero__number" data-engraving-box></div>
             <div class="hero__main">
                 <div class="hardware" aria-hidden="true"><svg class="chip"><use href="#chip"/></svg><svg class="contactless"><use href="#contactless"/></svg></div>
                 <h1>Did you get all your cashback?</h1>
-                <p class="hero__lead">Upload your {{ card.name }} statement to see what each purchase should have earned{% if merchant_count %}, checked against {{ merchant_count }} merchants{% endif %}.</p>
+                <p class="hero__lead">Upload your {{ card.name }} statement to see what each purchase should have earned{% if merchant_count > 20 %}, checked against {{ merchant_count }} merchant{{ ' names' if card.brands else 's' }}{% endif %}.</p>
                 <form class="slip" id="uploadForm" novalidate>
                     <input class="hidden-input" type="file" id="fileInput" accept=".pdf,application/pdf">
                     <label class="drop" id="uploadArea" for="fileInput">
@@ -58,9 +80,10 @@
                 <input type="file" id="jsonFileInput" accept=".json,application/json" hidden>
             </div>
             <dl class="print">
-                <div><dt>Online</dt><dd>{{ card.rates.ON }}%</dd></div>
-                <div><dt>Offline</dt><dd>{{ card.rates.OFF }}%</dd></div>
-                <div><dt>Most per statement</dt><dd>{{ rupees(card.caps.ON) }} online + {{ rupees(card.caps.OFF) }} offline</dd></div>
+                {% for rate in card.rates.values() if rate.percent %}
+                <div><dt>{{ rate.name }}</dt><dd>{{ rate.percent }}%</dd></div>
+                {% endfor %}
+                <div><dt>Most per statement</dt><dd>{% for limit in card.limits %}{{ rupees(on_day(limit.most)) }} {{ limit.name }}{{ '' if loop.last else ' + ' }}{% endfor %}</dd></div>
             </dl>
         </div>
     </section>
@@ -113,7 +136,7 @@
         </table>
 
         <div class="sharebar" id="shareBar" hidden>
-            <p><strong id="shareCount"></strong> <span class="wide">Adding what you picked to the shared list makes everyone's statements easier to check.</span></p>
+            <p><strong id="shareCount"></strong> <span class="wide">Adding them to the shared list makes everyone's statements easier to check.</span></p>
             <button class="button button--small" type="button" id="shareBtn">Review</button>
         </div>
     </section>
@@ -121,13 +144,13 @@
     <!-- Merchant and MCC lookup -->
     <section class="view" id="lookupView" hidden>
         <div class="card band">
-            <canvas class="engraving" id="lookupEngraving" data-text="{{ card.rates.ON }}%" aria-hidden="true"></canvas>
+            <canvas class="engraving" id="lookupEngraving" data-text="{{ card.best }}%" aria-hidden="true"></canvas>
             <div class="band__number" data-engraving-box></div>
             <div class="band__main">
                 <h1>Will it earn cashback?</h1>
                 <label class="search">
                     <svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
-                    <input type="search" id="searchInput" placeholder="Try Swiggy, petrol or 5411" aria-label="Merchant, kind of shop or MCC" autocomplete="off" spellcheck="false">
+                    <input type="search" id="searchInput" placeholder="{{ card.search }}" aria-label="{{ 'Merchant, kind of shop or MCC' if card.excluded else 'Merchant' }}" autocomplete="off" spellcheck="false">
                 </label>
                 <p class="band__answer" id="answer" role="status"></p>
             </div>
@@ -135,7 +158,7 @@
 
         <div class="lookup">
             <div class="toolbar">
-                <div class="segments" role="group" aria-label="Search in">
+                <div class="segments" role="group" aria-label="Search in"{{ '' if card.excluded else ' hidden' }}>
                     <button type="button" id="showMerchants" aria-pressed="true">Merchants <span id="merchantCount">{{ merchant_count }}</span></button>
                     <button type="button" id="showCodes" aria-pressed="false">MCCs <span id="codeCount"></span></button>
                 </div>
@@ -144,6 +167,9 @@
             </div>
 
             <div id="merchantsPanel">
+                {% if card.about_names %}
+                <p class="prose">{{ card.about_names }}</p>
+                {% endif %}
                 <table class="table merchants">
                     <thead><tr><th>Merchant, as printed on statements</th><th>Earns</th><th><span class="hidden-input">Actions</span></th></tr></thead>
                     <tbody id="merchantsBody"><tr><td colspan="3" class="empty">Loading merchants…</td></tr></tbody>
@@ -152,18 +178,18 @@
             </div>
 
             <div id="codesPanel" hidden>
-                <div id="excludedCodes">
+                <div id="codeRules">
+                    {% if card.excluded %}
                     <h2>What the {{ card.name }} never pays for</h2>
-                    <p class="prose">Every shop has a merchant category code (MCC), set by its payment company. If a purchase carries one of these codes, SBI Card pays nothing on it. Everything else earns {{ card.rates.ON }}% online or {{ card.rates.OFF }}% offline. EMI purchases and anything under {{ rupees(card.minimum) }} earn nothing either.</p>
-                    <dl class="exclusions">
-                        {% for group in card.excluded %}
-                        <div>
-                            <dt>{{ group.category }}{% if group.since %} <span class="note">since {{ group.since }}</span>{% endif %}</dt>
-                            <dd>{% for code in group.codes %}<button class="code" type="button" data-code="{{ code }}">{{ code }}</button>{% endfor %}</dd>
-                        </div>
-                        {% endfor %}
-                    </dl>
+                    <p class="prose">Every shop has a merchant category code (MCC), set by its payment company. If a purchase carries one of these codes, {{ card.bank }} pays nothing on it.{% if not card.selected %} Everything else earns {{ card.rates.ON.percent }}% online or {{ card.rates.OFF.percent }}% offline.{% endif %} {{ card.also_excluded }} and anything under {{ rupees(on_day(card.rates.OFF.minimum)) }} earn nothing either.</p>
+                    {{- code_groups(card.excluded) }}
+                    {% if card.selected %}
+                    <h2>{{ card.rates.ON.name }} that earn {{ card.rates.ON.percent }}%</h2>
+                    <p class="prose">{{ listed(card.always) }} earn {{ card.rates.ON.percent }}% with any code that isn't excluded. Other shops earn it only if {{ card.bank }} has selected them and they use one of these codes. The purchase has to be online and at least {{ rupees(on_day(card.rates.ON.minimum)) }}. Everything else earns {{ card.rates.OFF.percent }}%.</p>
+                    {{- code_groups(card.selected) }}
+                    {% endif %}
                     <p class="source">Source: {% for label, url in card.sources %}<a href="{{ url }}" target="_blank" rel="noopener">{{ label }}</a>{{ '' if loop.last else ' and ' }}{% endfor %}, checked on {{ card.checked }}.</p>
+                    {% endif %}
                 </div>
                 <table class="table codes" id="codesTable" hidden>
                     <thead><tr><th>MCC</th><th>Covers</th><th>Earns</th></tr></thead>
@@ -175,7 +201,7 @@
 </main>
 
 <footer class="foot">
-    <p>An independent tool, not affiliated with SBI Card. Merchant details come from cardholders, so treat them as a guide.</p>
+    <p>An independent tool, not affiliated with any bank or brand named here. Merchant details come from cardholders, so treat them as a guide.</p>
     <a href="{{ url_for('admin_login') }}">Admin</a>
 </footer>
 
@@ -189,9 +215,9 @@
         </div>
         <fieldset class="rates">
             <legend>What did it earn?</legend>
-            <label><input type="radio" name="mode" value="ON"><span><span class="rate rate--on">{{ card.rates.ON }}%</span> Online</span></label>
-            <label><input type="radio" name="mode" value="OFF"><span><span class="rate rate--off">{{ card.rates.OFF }}%</span> Offline</span></label>
-            <label><input type="radio" name="mode" value="NO"><span><span class="rate rate--no">0%</span> Nothing</span></label>
+            {% for mode, rate in card.rates.items() %}
+            <label><input type="radio" name="mode" value="{{ mode }}"><span><span class="rate rate--{{ rate.style }}">{{ rate.percent }}%</span> {{ rate.name if rate.percent else 'Nothing' }}</span></label>
+            {% endfor %}
         </fieldset>
         <div class="field">
             <label for="suggestMcc">MCC, if you know it</label>
@@ -206,7 +232,7 @@
     </form>
 </dialog>
 
-<!-- Share the merchants whose type was picked or changed on a statement -->
+<!-- Share the merchants on a statement that are new, or that earned something else -->
 <dialog class="dialog" id="shareDialog" aria-labelledby="shareTitle">
     <h2 id="shareTitle"></h2>
     <p class="prose">Only the merchant names and what they earn are sent, never your amounts or dates. An admin checks them before anyone else sees them.</p>
@@ -221,6 +247,7 @@
 
 {% block scripts %}
 <script>
+    const CARD = {{ card|tojson }};
     const MCC_CODES_URL = {{ asset('data/mcc-codes.json')|tojson }};
 </script>
 <script src="{{ asset('engraving.js') }}"></script>

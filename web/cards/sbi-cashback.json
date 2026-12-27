@@ -1,13 +1,26 @@
 {
   "name": "CASHBACK SBI Card",
+  "short": "SBI Cashback",
+  "bank": "SBI Card",
+  "reader": "sbi",
+  "list": null,
+  "color": "#35198a",
+  "rates": {
+    "ON": { "percent": 5, "name": "Online", "where": "online", "minimum": 100 },
+    "OFF": { "percent": 1, "name": "Offline", "where": "offline", "minimum": 100 },
+    "NO": { "percent": 0, "name": "Not Eligible", "where": "" }
+  },
+  "limits": [
+    { "name": "online", "rates": ["ON"], "most": { "2026-04-01": 2000 } },
+    { "name": "offline", "rates": ["OFF"], "most": { "2026-04-01": 2000 } }
+  ],
+  "whole_rupees": true,
+  "search": "Try Swiggy, petrol or 5411",
   "checked": "26 December 2026",
   "sources": [
     ["SBI Card's terms", "https://www.sbicard.com/sbi-card-en/assets/docs/pdf/ekit-tncs/cashback-tnc-ekit.pdf"],
     ["April 2026 changes", "https://www.sbicard.com/sbi-card-en/assets/docs/pdf/cashback-revised.pdf"]
   ],
-  "rates": { "ON": 5, "OFF": 1, "NO": 0 },
-  "minimum": 100,
-  "caps": { "from": "2026-04-01", "ON": 2000, "OFF": 2000 },
   "excluded": [
     { "category": "Fuel", "codes": ["5172", "5541", "5542", "5983"] },
     { "category": "Wallet loads", "codes": ["6540", "6541"] },
@@ -22,5 +35,6 @@
     { "category": "Digital gaming", "codes": ["5816", "7993", "7994"], "since": "April 2026" },
     { "category": "Tolls", "codes": ["4784"], "since": "April 2026" },
     { "category": "Government payments", "codes": ["9222", "9311", "9402"], "since": "April 2026" }
-  ]
+  ],
+  "also_excluded": "EMI purchases"
 }

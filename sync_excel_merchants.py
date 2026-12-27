@@ -178,9 +178,9 @@ def sync_with_mongodb(excel_merchants):
     merchants_col = db[MERCHANTS_COLLECTION]
     admin_col = db[ADMIN_COLLECTION]
 
-    # Fetch currently approved merchants in DB
+    # Fetch currently approved merchants in DB. The sheet is about the SBI card, and only its merchants have no "list".
     existing_merchants = {}
-    for doc in merchants_col.find():
+    for doc in merchants_col.find({"list": None}):
         name = doc.get("name", "").strip()
         mode = doc.get("mode", "").strip().upper()
         if name:
@@ -191,7 +191,7 @@ def sync_with_mongodb(excel_merchants):
 
     # Fetch existing pending approvals in DB to avoid duplicate submissions
     pending_approvals = {}
-    for doc in admin_col.find({"status": "pending"}):
+    for doc in admin_col.find({"status": "pending", "list": None}):
         p_name = doc.get("merchant_name", "").strip()
         p_mode = doc.get("mode", "").strip().upper()
         if p_name and p_mode:
@@ -200,7 +200,7 @@ def sync_with_mongodb(excel_merchants):
     # Changes an admin already rejected, so they are not proposed again every week
     rejected = {
         (doc.get("merchant_name", "").strip().lower(), doc.get("mode", "").strip().upper())
-        for doc in admin_col.find({"status": "rejected"})
+        for doc in admin_col.find({"status": "rejected", "list": None})
     }
 
     print(f"📦 Existing in DB: {len(existing_merchants)} approved merchants | {len(pending_approvals)} pending merchants with approvals")

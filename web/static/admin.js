@@ -9,8 +9,8 @@ let kind = 'all', page = 0, busy = false;
 const selected = new Set();
 
 const date = iso => iso ? new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
-const rate = mode => mode in MODES ? rateLabel(mode) : mode;
-const wordsIn = item => tidy([item.name, item.mcc, item.covers, item.by, MODES[item.mode]?.name].join(' '));
+const rate = (item, mode) => mode in CARDS[item.card].rates ? rateLabel(mode, CARDS[item.card]) : mode;
+const wordsIn = item => tidy([item.name, item.mcc, item.covers, item.by, CARDS[item.card].short, CARDS[item.card].rates[item.mode]?.name].join(' '));
 
 /** The rows on this page, and everything that matches the search and filter. */
 function visible() {
@@ -46,7 +46,7 @@ function buildRow(item) {
     return h('tr', {},
         h('td', {}, select),
         h('td', {}, h('span', { class: 'name' }, item.name), item.mcc && mccLine(item.mcc, item.covers)),
-        h('td', {}, item.current && item.current !== item.mode && [rate(item.current), ' → '], rate(item.mode), item.kind === 'new' && h('span', { class: 'note' }, 'New')),
+        h('td', {}, item.current && item.current !== item.mode && [rate(item, item.current), ' → '], rate(item, item.mode), h('span', { class: 'note' }, `${CARDS[item.card].short}${item.kind === 'new' ? ', new' : ''}`)),
         h('td', { class: 'date' }, date(item.at), h('span', { class: 'note' }, item.by)),
         h('td', {}, h('div', { class: 'actions' },
             h('button', { class: 'button button--quiet button--small', type: 'button', disabled: busy, 'aria-label': `Reject ${item.name}`, onclick: () => decideOne(item, 'reject') }, 'Reject'),

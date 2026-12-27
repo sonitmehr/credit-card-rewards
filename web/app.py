@@ -1,4 +1,4 @@
-from flask import Flask, request, jsonify, render_template, send_file, session, redirect, url_for
+from flask import Flask, abort, request, jsonify, render_template, send_file, session, redirect, url_for
 import csv
 import gzip
 import hashlib
@@ -8,13 +8,15 @@ import logging
 import os
 import re
 import secrets
-from datetime import datetime
+from datetime import date, datetime
 from functools import lru_cache
 from urllib.parse import urljoin
 from openpyxl import Workbook
+from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
 from io import BytesIO
-from helpers.utils import PasswordError, read_pdf_as_string, resolve_mode_from_csv, parse_statement, load_merchants_csv, get_mode_for_merchant, convert_display_mode_to_internal, is_usable_pattern
+from helpers.hdfc import hdfc_card_name, is_hdfc_statement, parse_hdfc_statement
+from helpers.utils import PasswordError, read_pdf_as_string, resolve_mode_from_csv, parse_statement, is_usable_pattern
 try:
     from config import (
         get_merchants_from_db, get_mccs_from_db, save_merchant_for_approval, get_pending_approvals,
@@ -60,7 +62,7 @@ IS_HOSTED = bool(os.environ.get('K_SERVICE') or os.environ.get('RENDER')) and no
 
 # Configuration
 ALLOWED_EXTENSIONS = {'pdf'}
-VALID_MODES = {'ON', 'OFF', 'NO'}
+NEXT_STATEMENT = 'Next statement'  # in the Excel file, when a purchase's cashback is still to come
 MAX_CHANGES_PER_REQUEST = 200
 MAX_MERCHANT_NAME_LENGTH = 120
 COMPRESSIBLE = {'text/html', 'text/css', 'text/javascript', 'application/javascript', 'application/json', 'image/svg+xml'}
@@ -147,15 +149,66 @@ def full_url(path):
     return urljoin(SITE_URL, path)
 
 
-def load_json(filename):
-    with open(os.path.join(app.static_folder, 'data', filename), encoding='utf-8') as f:
+def load_json(*path):
+    with open(os.path.join(app.root_path, *path), encoding='utf-8') as f:
         return json.load(f)
 
 
-# Reference data shipped with the app: what each MCC means, and what the card pays
-MCC_CODES = load_json('mcc-codes.json')
-CARD = load_json('sbi-cashback.json')
-app.jinja_env.globals.update(card=CARD, site_url=SITE_URL)
+# The cards to choose from. Each has its rules in cards/ and its own page, and the first one is the home page.
+CARD_IDS = ['sbi-cashback', 'hdfc-swiggy', 'hdfc-swiggy-ornge']
+
+# What turns each bank's statements into data. A card's file names the one to use.
+READERS = {'sbi': parse_statement, 'hdfc': parse_hdfc_statement}
+
+
+def load_card(card_id):
+    card = {'id': card_id, **load_json('cards', f'{card_id}.json')}
+    percents = {rate['percent'] for rate in card['rates'].values() if rate['percent']}
+    card['best'] = max(percents)
+    for rate in card['rates'].values():  # how its label looks
+        percent = rate['percent']
+        rate['style'] = 'none' if not percent else 'best' if percent == max(percents) else 'low' if percent == min(percents) else 'good'
+    return card
+
+
+# Reference data shipped with the app: what each MCC means, and what each card pays
+MCC_CODES = load_json('static', 'data', 'mcc-codes.json')
+CARDS = {card_id: load_card(card_id) for card_id in CARD_IDS}
+MAIN_CARD = CARDS[CARD_IDS[0]]
+app.jinja_env.globals.update(card=MAIN_CARD, main_card=MAIN_CARD, site_url=SITE_URL)
+app.jinja_env.policies['json.dumps_kwargs'] = {'sort_keys': False}  # pages list a card's rates as its file does, from high to low
+
+
+def chosen_card(card_id):
+    """
+    The card a request is about. Pages opened before there was a choice don't say, and are about the main one.
+    """
+    return CARDS.get(card_id, MAIN_CARD)
+
+
+@app.template_global()
+def on_day(rule, day=None):
+    """
+    A card's rule on a day such as '2026-05-01', or today. If a rule has changed, the file says from which day each value counts.
+    """
+    if not isinstance(rule, dict):
+        return rule
+    day = day or date.today().isoformat()
+    return next((value for since, value in sorted(rule.items(), reverse=True) if since <= day), None)
+
+
+def load_names(bank):
+    """
+    How a bank's statements print the names of well-known brands, if there is a file about that.
+    """
+    path = os.path.join(app.root_path, 'data', f'names-{bank}.csv')
+    if not os.path.exists(path):
+        return []
+    with open(path, newline='', encoding='utf-8') as f:
+        return list(csv.DictReader(f))
+
+
+NAMES = {reader: load_names(reader) for reader in READERS}
 
 
 def load_reported_mccs():
@@ -178,25 +231,55 @@ initialize_merchants_from_csv(merchants_csv_path)
 
 def load_merchants():
     """
-    (Re)load the approved merchants and their known MCCs.
+    (Re)load the approved merchants and their known MCCs, for each merchant list.
     """
     global merchants_map, mcc_map
-    merchants_map = get_merchants_from_db()
-    mcc_map = {name: list(codes) for name, codes in REPORTED_MCCS.items()}
-    for name, codes in get_mccs_from_db().items():
-        mcc_map[name.lower()] = sorted({*mcc_map.get(name.lower(), []), *codes})
+    approved, approved_mccs = get_merchants_from_db(), get_mccs_from_db()
+    merchants, mccs = {}, {}
+    for name in {card['list'] for card in CARDS.values()}:
+        merchants[name] = approved.get(name, {})
+        reported = REPORTED_MCCS if name == MAIN_CARD['list'] else {}
+        mccs[name] = {merchant: list(codes) for merchant, codes in reported.items()}
+        for merchant, codes in approved_mccs.get(name, {}).items():
+            mccs[name][merchant.lower()] = sorted({*mccs[name].get(merchant.lower(), []), *codes})
+    merchants_map, mcc_map = merchants, mccs
 
 
 load_merchants()
+
+
+def names_for(card):
+    """
+    The names in the bank's file that belong to a brand this card pays for. Those with nothing under "Seen on" aren't whole names:
+    they give the brand away wherever they show up, in any name that isn't on the list yet.
+    """
+    return [row for row in NAMES[card['reader']] if row['Brand'] in card.get('brands', {})]
+
+
+def merchants_on(card):
+    """
+    What each merchant earns on a card. '' means that the bank doesn't always pay the same under that name.
+    """
+    named = {row['Merchant Name']: card['brands'][row['Brand']] for row in names_for(card)}
+    return {**{name: '' if isinstance(mode, list) else mode for name, mode in named.items()}, **merchants_map[card['list']]}
 
 
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
-@app.route('/')
-def index():
-    return render_template('index.html', merchant_count=len(merchants_map))
+# /sbi-cashback shows the home page too. Redirecting it there would use the server's own address, not the site's.
+app.url_map.redirect_defaults = False
+
+
+@app.route('/', defaults={'card_id': MAIN_CARD['id']})
+@app.route('/<card_id>', strict_slashes=False)
+def index(card_id):
+    if card_id not in CARDS:
+        abort(404)
+    card = CARDS[card_id]
+    whole_names = {row['Merchant Name'] for row in names_for(card) if row['Seen on']} | merchants_map[card['list']].keys()
+    return render_template('index.html', card=card, cards=CARDS.values(), merchant_count=len(whole_names))
 
 
 @app.route('/get-merchants-map')
@@ -204,9 +287,10 @@ def get_merchants_map():
     """
     Return the merchants mapping for prefilling modes in the UI, and the MCCs known for each merchant.
     """
-    if not merchants_map:
+    if not merchants_map[MAIN_CARD['list']]:
         load_merchants()  # the database was out of reach when the app started
-    return jsonify({'merchants_map': merchants_map, 'mcc_map': mcc_map})
+    card = chosen_card(request.args.get('card'))
+    return jsonify({'merchants_map': merchants_on(card), 'mcc_map': mcc_map[card['list']]})
 
 
 @app.route('/api/merchants/all')
@@ -218,11 +302,21 @@ def api_get_all_merchants():
     try:
         from config import merchants_collection, admin_collection
         
+        card = chosen_card(request.args.get('card'))
+        merchant_list = card['list']
+        brands = card.get('brands', {})
         merchants_dict = {}
         
-        # 1. Approved merchants from database
+        # 1. Names as the bank prints them, with what the card pays for their brand
+        for row in names_for(card):
+            if row['Seen on']:
+                merchants_dict[row['Merchant Name'].lower()] = {"name": row['Merchant Name'], "mode": brands[row['Brand']], "status": "approved", "seen_on": row['Seen on']}
+
+        # 2. Approved merchants. The database may have some that were approved since this app loaded its own copy.
+        for name, mode in merchants_map[merchant_list].items():
+            merchants_dict[name.lower()] = {"name": name, "mode": mode.upper(), "status": "approved"}
         if merchants_collection is not None:
-            for doc in merchants_collection.find():
+            for doc in merchants_collection.find({"list": merchant_list}):
                 name = doc.get("name", "").strip()
                 mode = doc.get("mode", "").strip().upper()
                 if name:
@@ -233,18 +327,9 @@ def api_get_all_merchants():
                         "updated_at": doc.get("updated_at")
                     }
         
-        # Fallback to in-memory/csv map if merchants_collection has no data
-        if not merchants_dict and merchants_map:
-            for name, mode in merchants_map.items():
-                merchants_dict[name.lower()] = {
-                    "name": name,
-                    "mode": mode.upper(),
-                    "status": "approved"
-                }
-
-        # 2. Pending approvals
+        # 3. Pending approvals
         if admin_collection is not None:
-            for doc in admin_collection.find({"status": "pending"}):
+            for doc in admin_collection.find({"status": "pending", "list": merchant_list}):
                 name = doc.get("merchant_name", "").strip()
                 mode = doc.get("mode", "").strip().upper()
                 action_type = doc.get("action_type", "new")
@@ -264,18 +349,54 @@ def api_get_all_merchants():
                             "submitted_at": doc.get("submitted_at")
                         }
 
+        # 4. The brand each name belongs to, and what any other name of that brand has in it
+        parts = {row['Merchant Name']: row['Brand'] for row in names_for(card) if not row['Seen on']}
         for key, merchant in merchants_dict.items():
-            merchant['mcc'] = mcc_map.get(key, [])
+            merchant['mcc'] = mcc_map[merchant_list].get(key, [])
+            if brand := resolve_mode_from_csv(merchant['name'], None, parts):
+                merchant['brand'] = brand
         merchants_list = list(merchants_dict.values())
-        merchants_list.sort(key=lambda x: x["name"].lower())
+        for brand, mode in brands.items():
+            if others := [part for part in parts if parts[part] == brand and part not in merchants_map[merchant_list]]:
+                merchants_list.append({"name": "", "parts": others, "mode": mode, "mcc": [], "brand": brand})
+
+        # Brands as the card's file lists them, and names from the bank's own statements first
+        place = {brand: i for i, brand in enumerate(brands)}
+        merchants_list.sort(key=lambda x: (place.get(x.get("brand"), len(place)), "parts" in x, x.get("seen_on", card["bank"]) != card["bank"], x["name"].lower()))
 
         return jsonify({
             "success": True,
             "merchants": merchants_list,
-            "total": len(merchants_list)
+            "total": len(merchants_dict)
         })
     except Exception as e:
         return jsonify({"error": f"Error fetching merchants: {str(e)}"}), 500
+
+
+class WrongStatement(Exception):
+    """The PDF isn't a statement this site can check."""
+
+
+def read_statement(text, chosen):
+    """
+    Returns the card a statement is for, and what's on it. That may not be the card chosen on the page.
+    """
+    card = chosen
+    if is_hdfc_statement(text):
+        if name := hdfc_card_name(text):
+            card = next((known for known in CARDS.values() if known['name'] == name), None)
+            if not card:
+                raise WrongStatement(f"This is a statement for the {name}, which isn't on this site yet.")
+        elif chosen['reader'] != 'hdfc':
+            raise WrongStatement('This is an HDFC Bank statement. Choose your HDFC Bank card at the top of the page, then try again.')
+    elif chosen['reader'] == 'hdfc':
+        card = MAIN_CARD
+    statement = READERS[card['reader']](text)
+    if not statement['Transactions Details']:
+        if statement.get('Complete'):
+            raise WrongStatement('This statement has no purchases on it, so there is no cashback to check.')
+        raise WrongStatement(f"No transactions found in this PDF. Is it a {chosen['name']} statement?")
+    return card, statement
 
 
 @app.route('/upload', methods=['POST'])
@@ -293,29 +414,52 @@ def upload_file():
         try:
             # Parse in memory, with password if provided, so statements never touch the disk or the logs
             pdf_text = read_pdf_as_string(BytesIO(file.read()), password)
-            parsed_data = parse_statement(pdf_text)
+            card, parsed_data = read_statement(pdf_text, chosen_card(request.form.get('card')))
             logger.info('Parsed a statement with %d transactions', len(parsed_data['Transactions Details']))
-            if not parsed_data['Transactions Details']:
-                return jsonify({'error': f"No transactions found in this PDF. Is it a {CARD['name']} statement?"}), 422
             
             return jsonify({
                 'success': True,
+                'card': card['id'],
                 'data': parsed_data
             })
         except PasswordError as e:
             return jsonify({'error': str(e)}), 400
+        except WrongStatement as e:
+            return jsonify({'error': str(e)}), 422
         except Exception as e:
             return jsonify({'error': f'Error parsing PDF: {str(e)}'}), 500
     
     return jsonify({'error': 'Invalid file type. Please upload a PDF.'}), 400
 
 
+def iso_date(text):
+    """
+    '05 Jan 27' as '2027-01-05'. Anything else is returned as it is.
+    """
+    try:
+        return f"{datetime.strptime(text, '%d %b %y'):%Y-%m-%d}"
+    except ValueError:
+        return text
+
+
+def pick(cell, values):
+    """
+    Excel formula for the value that goes with the mode in a cell: IF(E2="ON",0.05,IF(E2="OFF",0.01,0))
+    """
+    formula = '0'
+    for mode, value in reversed(values.items()):
+        formula = f'IF({cell}="{mode}",{value},{formula})'
+    return formula
+
+
 @app.route('/generate-excel', methods=['POST'])
 def generate_excel():
     try:
         data = request.json
+        card = chosen_card(data.get('card'))
         transactions = data.get('transactions', [])
         cashback = data.get('cashback', 0)
+        payments = data.get('payments')  # HDFC Bank only: each cashback payment on the statement
         
         if not transactions:
             return jsonify({'error': 'No transactions provided'}), 400
@@ -344,14 +488,11 @@ def generate_excel():
             "Net Payment",
             "Done By"
         ]
+        if payments is not None:
+            headers.append("Cashback Paid")
+        last_column = get_column_letter(len(headers))
         
-        month_map = {
-            "Jan": "01", "Feb": "02", "Mar": "03",
-            "Apr": "04", "May": "05", "Jun": "06",
-            "Jul": "07", "Aug": "08", "Sep": "09",
-            "Oct": "10", "Nov": "11", "Dec": "12"
-        }
-        
+        mode_named = {rate['name']: mode for mode, rate in card['rates'].items()}
         rows = []
         
         for txn in transactions:
@@ -362,20 +503,16 @@ def generate_excel():
             done_by = txn.get('done_by', 'User')
             display_mode = txn.get('mode', '')
             
-            # Parse date
-            parts = txn_date.split()
-            if len(parts) >= 3:
-                day, month, year = parts[0], parts[1], parts[2]
-                date = f"20{year[-2:]}-{month_map.get(month, '01')}-{day}"
-            else:
-                date = txn_date
+            day = iso_date(txn_date)
             
             # Convert display mode (Online/Offline/Not Eligible) to internal mode (ON/OFF/NO)
-            mode = convert_display_mode_to_internal(display_mode) if display_mode else None
+            mode = mode_named.get(display_mode)
             
             # If mode is still None, try to resolve from CSV as fallback
             if not mode:
-                mode = resolve_mode_from_csv(merchant, None, merchants_map)
+                mode = resolve_mode_from_csv(merchant, None, merchants_on(card)) or None
+
+            paid = iso_date(txn.get('Cashback date') or '') or (NEXT_STATEMENT if txn.get('Waiting') and mode != 'NO' else '')
             
             # Credit -> negative
             if txn_type == 'C':
@@ -386,12 +523,13 @@ def generate_excel():
                 txn_type = "Debit"
             
             rows.append([
-                date,
+                day,
                 merchant.strip(),
                 amount,
                 txn_type,
                 mode,
-                done_by
+                done_by,
+                paid
             ])
         
         # Create Workbook
@@ -409,24 +547,21 @@ def generate_excel():
             ws.cell(i, 5, r[4])
             
             # Cashback rule
-            ws.cell(
-                i, 6,
-                (
-                    f'=IF(ABS(C{i})<{CARD["minimum"]},0,'
-                    f'FLOOR('
-                    f'ABS(C{i})*IF(E{i}="ON",{CARD["rates"]["ON"] / 100},IF(E{i}="OFF",{CARD["rates"]["OFF"] / 100},0)),'
-                    f'1'
-                    f')*SIGN(C{i})'
-                    f')'
-                )
-            )
+            earning = {mode: rate for mode, rate in card['rates'].items() if rate['percent']}
+            minimums = {mode: on_day(rate['minimum'], r[0]) for mode, rate in earning.items()}
+            minimum = pick(f'E{i}', minimums) if len(set(minimums.values())) > 1 else next(iter(minimums.values()))
+            cashback_rule = f"ABS(C{i})*{pick(f'E{i}', {mode: rate['percent'] / 100 for mode, rate in earning.items()})}"
+            rounded = f'FLOOR({cashback_rule},1)' if card.get('whole_rupees') else f'ROUND({cashback_rule},2)'
+            ws.cell(i, 6, f'=IF(ABS(C{i})<{minimum},0,{rounded}*SIGN(C{i}))')
             
             ws.cell(i, 7, f"=C{i}-F{i}")
             ws.cell(i, 8, r[5])
+            if payments is not None:
+                ws.cell(i, 9, r[6])
         
         # Create Table
         end_row = ws.max_row
-        table = Table(displayName="TransactionTable", ref=f"A1:H{end_row}")
+        table = Table(displayName="TransactionTable", ref=f"A1:{last_column}{end_row}")
         style = TableStyleInfo(name="TableStyleMedium9", showRowStripes=True)
         table.tableStyleInfo = style
         ws.add_table(table)
@@ -437,14 +572,35 @@ def generate_excel():
         ws.cell(summary_row, 2, "Total Transaction Amount")
         ws.cell(summary_row, 3, f"=SUM(C2:C{end_row})")
         
+        def paid_total(earlier, percents=None):
+            """
+            Adds up the statement's cashback payments: those for the previous statement's purchases, or those for this one's.
+            """
+            chosen = [p for p in payments or [] if bool(p.get('Earlier')) == earlier and (percents is None or p['Percent'] in percents)]
+            return round(sum(float(p['Amount']) * (1 if p['Type'] == 'C' else -1) for p in chosen), 2)
+
+        def expected(paid=None):
+            """
+            Formula for what the purchases should earn, within the card's limits. paid narrows it to some of column I.
+            """
+            total = []
+            for limit in card['limits']:
+                most = on_day(limit['most'], max(str(r[0]) for r in rows))  # Dates look like 2026-04-01, so they compare as text
+                if most is None:
+                    return f'SUM(F2:F{end_row})'
+                if paid != NEXT_STATEMENT:  # payments for the previous statement's purchases count towards this statement's limit
+                    most = round(most - paid_total(True, {card['rates'][mode]['percent'] for mode in limit['rates']}), 2) if payments else most
+                sums = [f'SUMIFS(F2:F{end_row},E2:E{end_row},"{mode}",I2:I{end_row},"{paid}")' if paid
+                        else f'SUMIF(E2:E{end_row},"{mode}",F2:F{end_row})' for mode in limit['rates']]
+                total.append(f'MIN({most},{"+".join(sums)})')
+            return '+'.join(total)
+
         ws.cell(summary_row + 1, 2, "Total Cashback Expected")
-        # The card pays up to a set amount for each mode per statement. Dates look like 2026-04-01, so they compare as text.
-        caps = CARD['caps']
-        if max(str(r[0]) for r in rows) >= caps['from']:
-            expected = '+'.join(f'MIN({caps[mode]},SUMIF(E2:E{end_row},"{mode}",F2:F{end_row}))' for mode in ('ON', 'OFF'))
-        else:
-            expected = f'SUM(F2:F{end_row})'
-        ws.cell(summary_row + 1, 3, f'={expected}')
+        ws.cell(summary_row + 1, 3, f'={expected()}' if payments is None else f'={expected("<>" + NEXT_STATEMENT)}')
+        if payments is not None:
+            cashback = paid_total(False)
+            ws.cell(summary_row + 4, 2, "Cashback On Next Statement")
+            ws.cell(summary_row + 4, 3, f'={expected(NEXT_STATEMENT)}')
         
         ws.cell(summary_row + 2, 2, "Cashback Received")
         ws.cell(summary_row + 2, 3, cashback)
@@ -455,7 +611,8 @@ def generate_excel():
         # Payment Pending Per User
         users = sorted(set(r[5] for r in rows if r[5]))
         
-        start_col = 10
+        start_col = len(headers) + 2
+        amounts = get_column_letter(start_col + 1)
         ws.cell(2, start_col, "Payment Pending From")
         
         for idx, user in enumerate(users, start=1):
@@ -475,25 +632,32 @@ def generate_excel():
         ws.cell(
             recon_start_row,
             recon_col + 1,
-            f"=SUM(K3:K{2 + len(users)})"
+            f"=SUM({amounts}3:{amounts}{2 + len(users)})"
         )
         
-        ws.cell(recon_start_row + 1, recon_col, "Cashback Received")
+        ws.cell(recon_start_row + 1, recon_col, "Cashback Received" if payments is None else "Cashback Received And Coming")
         ws.cell(
             recon_start_row + 1,
             recon_col + 1,
-            f"=C{summary_row + 2}"
+            f"=C{summary_row + 2}" + ('' if payments is None else f"+C{summary_row + 4}")
         )
         
-        ws.cell(recon_start_row + 2, recon_col, "Reconciliation Status")
+        status_row = recon_start_row + 2
+        if payments is not None:
+            # The payments above assume every purchase earned its cashback. This is the part the card's limits cut off.
+            ws.cell(status_row, recon_col, "Cashback Over The Limit")
+            ws.cell(status_row, recon_col + 1, f"=SUM(F2:F{end_row})-C{summary_row + 1}-C{summary_row + 4}")
+            status_row += 1
+
+        ws.cell(status_row, recon_col, "Reconciliation Status")
         ws.cell(
-            recon_start_row + 2,
+            status_row,
             recon_col + 1,
             (
                 f'=IF('
-                f'C{summary_row}=('
-                f'K{recon_start_row}+K{recon_start_row + 1}'
-                f'),'
+                f'ROUND(C{summary_row},2)=ROUND('
+                f'SUM({amounts}{recon_start_row}:{amounts}{status_row - 1})'
+                f',2),'
                 f'"Everything adds up",'
                 f'"Something is not adding up"'
                 f')'
@@ -528,6 +692,7 @@ def save_merchant_changes():
         if not isinstance(changes, list) or len(changes) > MAX_CHANGES_PER_REQUEST:
             return jsonify({'error': 'Invalid request'}), 400
         user_ip = request.remote_addr
+        card = chosen_card(data.get('card'))
         
         # Anyone can call this, so only accept changes that make sense
         valid_changes = []
@@ -540,8 +705,8 @@ def save_merchant_changes():
             mcc = str(change.get('mcc') or '').strip()
             if mcc and mcc not in MCC_CODES:
                 continue
-            if is_usable_pattern(merchant_name) and len(merchant_name) <= MAX_MERCHANT_NAME_LENGTH and mode in VALID_MODES:
-                valid_changes.append((merchant_name, mode, action_type, user_ip, mcc))
+            if is_usable_pattern(merchant_name) and len(merchant_name) <= MAX_MERCHANT_NAME_LENGTH and mode in card['rates']:
+                valid_changes.append((merchant_name, mode, action_type, user_ip, mcc, card['list']))
         if not valid_changes:
             return jsonify({'error': 'No valid merchant changes to save'}), 400
         
@@ -593,20 +758,25 @@ def admin_dashboard():
         return redirect(url_for('admin_login'))
     
     approvals = []
+    card_with = {card['list']: card for card in reversed(CARDS.values())}  # the first card that uses each merchant list
     for doc in get_pending_approvals():
         name, mcc, sent = doc.get('merchant_name', ''), doc.get('mcc', ''), doc.get('submitted_at')
+        card = card_with.get(doc.get('list'))
+        if not card:
+            continue
         approvals.append({
             'id': str(doc['_id']),
+            'card': card['id'],
             'name': name,
             'mode': doc.get('mode', ''),
-            'current': merchants_map.get(name),
+            'current': merchants_on(card).get(name),
             'kind': 'update' if doc.get('action_type') == 'update' else 'new',
             'mcc': mcc,
             'covers': MCC_CODES[mcc][0] if mcc in MCC_CODES else '',
             'by': doc.get('submitted_by') or '',
             'at': f'{sent:%Y-%m-%dT%H:%M:%S}Z' if isinstance(sent, datetime) else '',  # saved in UTC
         })
-    return render_template('admin_dashboard.html', approvals=approvals)
+    return render_template('admin_dashboard.html', approvals=approvals, cards=CARDS)
 
 
 @app.route('/admin/approve/<approval_id>', methods=['POST'])

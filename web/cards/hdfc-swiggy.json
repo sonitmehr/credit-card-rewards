@@ -1,0 +1,25 @@
+{
+  "name": "Swiggy HDFC Bank Credit Card",
+  "short": "HDFC Swiggy",
+  "bank": "HDFC Bank",
+  "reader": "hdfc",
+  "list": "hdfc-swiggy",
+  "color": "#8f2a12",
+  "rates": {
+    "SWIGGY": { "percent": 10, "name": "Swiggy", "where": "on Swiggy", "minimum": { "2023-07-01": 100, "2026-04-21": 249 } },
+    "ON": { "percent": 5, "name": "Selected sites", "where": "on selected sites", "minimum": 100 },
+    "OFF": { "percent": 1, "name": "Everything else", "where": "on everything else", "minimum": 100 },
+    "NO": { "percent": 0, "name": "Not Eligible", "where": "" }
+  },
+  "limits": [
+    { "name": "Swiggy", "rates": ["SWIGGY"], "most": 1500 },
+    { "name": "selected sites", "rates": ["ON"], "most": 1500 },
+    { "name": "everything else", "rates": ["OFF"], "most": 500 }
+  ],
+  "brands": {
+    "Swiggy": "SWIGGY", "Amazon": ["ON", "OFF"], "Amazon Pay wallet loads": "NO", "Flipkart": "ON", "Nykaa": "ON", "Ajio": "ON", "Meesho": "ON",
+    "Uber": "ON", "Ola": "ON", "Zoomcar": "ON"
+  },
+  "about_names": "HDFC Bank cuts long names short and prints the city right behind them. Anything before a * is the payment company, such as Razorpay. Names marked SBI Card are from its statements, so HDFC Bank's may look a little different.",
+  "search": "Try Amazon or Instamart"
+}

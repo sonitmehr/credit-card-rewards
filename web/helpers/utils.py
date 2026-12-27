@@ -1,7 +1,5 @@
 import pdfplumber
 import re
-import csv
-import os
 
 
 # Entries with fewer letters or digits than this (such as "-") would match almost any merchant
@@ -155,43 +153,3 @@ def parse_statement(text):
 
     result["Transactions Details"] = transactions
     return result
-
-
-def load_merchants_csv(csv_path):
-    """
-    Load merchants CSV file and return a dictionary mapping merchant names to modes.
-    """
-    merchants_map = {}
-    if os.path.exists(csv_path):
-        with open(csv_path, newline="", encoding="utf-8") as csvfile:
-            reader = csv.DictReader(csvfile)
-            for row in reader:
-                merchants_map[row["Merchant Name"].strip()] = row["Mode"].strip().upper()
-    return merchants_map
-
-
-def get_mode_for_merchant(merchant_name, merchants_map):
-    """
-    Get the display mode (Online/Offline/Not Eligible) for a merchant based on CSV mapping.
-    Returns None if merchant not found in CSV.
-    """
-    mode = resolve_mode_from_csv(merchant_name, None, merchants_map)
-    if mode == "ON":
-        return "Online"
-    elif mode == "OFF":
-        return "Offline"
-    elif mode == "NO":
-        return "Not Eligible"
-    return None
-
-
-def convert_display_mode_to_internal(display_mode):
-    """
-    Convert display mode (Online/Offline/Not Eligible) to internal mode (ON/OFF/NO).
-    """
-    mode_map = {
-        "Online": "ON",
-        "Offline": "OFF",
-        "Not Eligible": "NO"
-    }
-    return mode_map.get(display_mode, None)
