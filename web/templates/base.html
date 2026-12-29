@@ -32,7 +32,7 @@
     </header>
     {% block body %}{% endblock %}
     <div class="toasts" id="toasts" role="status"></div>
-    <script>
+    <script{% if g.nonce %} nonce="{{ g.nonce }}"{% endif %}>
         // Path the app is served under, e.g. /credit-card-rewards. Empty at the site root.
         const BASE = {{ request.script_root|tojson }};
     </script>

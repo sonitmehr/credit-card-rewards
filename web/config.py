@@ -111,9 +111,10 @@ def get_mccs_from_db():
         print(f"Could not load MCCs: {str(e)}")
         return {}
 
-def save_merchant_for_approval(merchant_name, mode, action_type="new", user_ip="unknown", mcc="", merchant_list=None):
+def save_merchant_for_approval(merchant_name, mode, action_type="new", mcc="", merchant_list=None, hints=None):
     """
-    Save merchant change for admin approval.
+    Save merchant change for admin approval. If the same one is already waiting, count it instead.
+    Nothing about the sender is saved, not even their network address, because the names can come from their statement.
     Returns False if MongoDB is unavailable (graceful degradation).
     """
     if not client or admin_collection is None:
@@ -124,12 +125,18 @@ def save_merchant_for_approval(merchant_name, mode, action_type="new", user_ip="
         # Test connection first
         client.admin.command('ping')
         
+        # None finds suggestions without an MCC or a list
+        same = {"status": "pending", "merchant_name": merchant_name, "mode": mode, "mcc": mcc or None, "list": merchant_list}
+        if admin_collection.update_one(same, {"$inc": {"sent_again": 1}}).matched_count:
+            return True
+
         approval_doc = {
+            **(hints or {}),
             "merchant_name": merchant_name,
             "mode": mode,
             "action_type": action_type,  # "new", "update"
             "status": "pending",
-            "submitted_by": user_ip,
+            "submitted_by": "visitor",
             "submitted_at": datetime.utcnow(),
             "approved_by": None,
             "approved_at": None
@@ -144,6 +151,18 @@ def save_merchant_for_approval(merchant_name, mode, action_type="new", user_ip="
         print(f"MongoDB unavailable for saving merchant approval: {str(e)}")
         print("Merchant changes will not be saved for admin approval")
         return False
+
+def count_suggestions_since(time):
+    """
+    How many suggestions visitors have sent since a time in UTC.
+    """
+    if not client or admin_collection is None:
+        return 0
+    try:
+        return admin_collection.count_documents({"submitted_at": {"$gte": time}, "submitted_by": {"$ne": "weekly-excel-sync"}})
+    except Exception as e:
+        print(f"Could not count suggestions: {str(e)}")
+        return 0
 
 def get_pending_approvals():
     """

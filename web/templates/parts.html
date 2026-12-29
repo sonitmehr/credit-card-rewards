@@ -1,0 +1,56 @@
+{# Pieces that the card pages and the Contribute page share #}
+
+{% macro preview_tags(url, title, description) %}{% if site_url %}
+
+    <!-- What other sites show when someone shares a link -->
+    <link rel="canonical" href="{{ url }}">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="{{ url }}">
+    <meta property="og:title" content="{{ title }}">
+    <meta property="og:description" content="{{ description }}">
+{%- endif %}{% endmacro %}
+
+{# "card" is the page's own card. Pages without one, such as Contribute, have links that lead to the main card's page. #}
+{% macro nav(cards, card=none, current='') %}
+{% set home = '' if card else url_for('index') %}
+<nav class="cards" aria-label="Card">
+    {% for choice in cards %}
+    <a {% if choice == card %}aria-current="page"{% else %}href="{{ url_for('index', card_id=choice.id) }}"{% endif %} data-card="{{ choice.id }}" style="--card: {{ choice.color }}">
+        <svg viewBox="0 0 30 22" aria-hidden="true"><rect width="30" height="22" rx="4.5"/><path d="M4 17 26 9.8M4 12.4 26 5.2"/></svg>
+        {{ choice.short }}
+    </a>
+    {% endfor %}
+</nav>
+<nav class="tabs" aria-label="Main">
+    <a href="{{ home }}#statement"{% if card %} data-tab="statement"{% endif %}>Statement</a>
+    <a href="{{ home }}#lookup"{% if card %} data-tab="lookup"{% endif %}>Merchants{% if not card or card.excluded %} <span class="wide">and MCCs</span>{% endif %}</a>
+    <a {% if current == 'contribute' %}aria-current="page"{% else %}href="{{ url_for('contribute') }}"{% endif %}>Contribute</a>
+</nav>
+{% endmacro %}
+
+{# form.js makes it work #}
+{% macro statement_form(button) %}
+<form class="slip" id="uploadForm" novalidate>
+    <input class="hidden-input" type="file" id="fileInput" accept=".pdf,application/pdf">
+    <label class="drop" id="uploadArea" for="fileInput">
+        <svg class="icon" aria-hidden="true"><use id="dropIcon" href="#icon-file"/></svg>
+        <span><strong id="dropTitle">Drop your statement PDF here</strong><span id="dropHint">or choose a file, up to 16 MB</span></span>
+    </label>
+    <div class="field">
+        <label for="passwordInput">PDF password</label>
+        <div class="with-button">
+            <input type="password" id="passwordInput" autocomplete="off" spellcheck="false">
+            <button class="link" type="button" id="showPassword" aria-pressed="false">Show</button>
+        </div>
+    </div>
+    <p class="problem" id="uploadError" role="alert" hidden></p>
+    <button class="button" id="parseBtn" type="submit">{{ button }}</button>
+</form>
+{% endmacro %}
+
+{% macro footer() %}
+<footer class="foot">
+    <p>An independent tool, not affiliated with any bank or brand named here. Merchant details come from cardholders, so treat them as a guide.</p>
+    <nav aria-label="More"><a href="{{ url_for('extension') }}">Browser extension</a> <a href="{{ url_for('admin_login') }}">Admin</a></nav>
+</footer>
+{% endmacro %}

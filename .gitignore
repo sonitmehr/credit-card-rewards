@@ -14,6 +14,7 @@ ENV/
 !SBI Cashback Card & PhonePe Purple_Black.xlsx
 uploads/
 web/uploads/
+store/*.zip
 .pytest_cache/
 .firebase/
 firebase-debug.log

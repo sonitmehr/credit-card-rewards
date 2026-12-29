@@ -2,6 +2,7 @@
 
 const BATCH = 20;  // changes sent at a time, so a long list never runs past the server's time limit
 const KINDS = { all: 'All', new: 'New', update: 'Changes' };
+const RATE_FROM = { bank: 'paid by the bank', list: 'same as the one it\'s like', you: 'picked by the sender' };
 const engraving = new Engraving($('countEngraving'));
 
 let waiting = APPROVALS;
@@ -10,7 +11,7 @@ const selected = new Set();
 
 const date = iso => iso ? new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 const rate = (item, mode) => mode in CARDS[item.card].rates ? rateLabel(mode, CARDS[item.card]) : mode;
-const wordsIn = item => tidy([item.name, item.mcc, item.covers, item.by, CARDS[item.card].short, CARDS[item.card].rates[item.mode]?.name].join(' '));
+const wordsIn = item => tidy([item.name, item.like, item.mcc, item.covers, item.by, CARDS[item.card].short, CARDS[item.card].rates[item.mode]?.name].join(' '));
 
 /** The rows on this page, and everything that matches the search and filter. */
 function visible() {
@@ -26,7 +27,7 @@ function render() {
     const { found, matches, size, rows } = visible();
     engraving.show(String(waiting.length));
     $('title').textContent = waiting.length ? `${plural(waiting.length, 'change')} to review` : 'Nothing to review';
-    $('answer').textContent = waiting.length ? 'Approved changes go live for everyone straight away.' : 'Suggestions from visitors and the weekly Excel sync show up here.';
+    $('answer').textContent = waiting.length ? 'Approved changes go live for everyone straight away.' : 'Suggestions from visitors and the daily sheet sync show up here.';
     $('searchBox').hidden = $('list').hidden = !waiting.length;
 
     const counts = { all: found.length, new: 0, update: 0 };
@@ -45,9 +46,10 @@ function buildRow(item) {
     const select = h('input', { type: 'checkbox', checked: selected.has(item.id), disabled: busy, 'aria-label': `Select ${item.name}`, onchange: () => toggle([item], select.checked) });
     return h('tr', {},
         h('td', {}, select),
-        h('td', {}, h('span', { class: 'name' }, item.name), item.mcc && mccLine(item.mcc, item.covers)),
-        h('td', {}, item.current && item.current !== item.mode && [rate(item, item.current), ' → '], rate(item, item.mode), h('span', { class: 'note' }, `${CARDS[item.card].short}${item.kind === 'new' ? ', new' : ''}`)),
-        h('td', { class: 'date' }, date(item.at), h('span', { class: 'note' }, item.by)),
+        h('td', {}, h('span', { class: 'name' }, item.name), item.like && h('span', { class: 'note' }, `Like ${item.like}`), item.mcc && mccLine(item.mcc, item.covers)),
+        h('td', {}, item.current && item.current !== item.mode && [rate(item, item.current), ' → '], rate(item, item.mode), item.rate_from && ` ${RATE_FROM[item.rate_from]}`,
+            h('span', { class: 'note' }, `${CARDS[item.card].short}${item.kind === 'new' ? ', new' : ''}`)),
+        h('td', { class: 'date' }, date(item.at), h('span', { class: 'note' }, `${item.by}${item.times > 1 ? `, ${item.times} times` : ''}`)),
         h('td', {}, h('div', { class: 'actions' },
             h('button', { class: 'button button--quiet button--small', type: 'button', disabled: busy, 'aria-label': `Reject ${item.name}`, onclick: () => decideOne(item, 'reject') }, 'Reject'),
             h('button', { class: 'button button--small', type: 'button', disabled: busy, 'aria-label': `Approve ${item.name}`, onclick: () => decideOne(item, 'approve') }, 'Approve'))));
@@ -119,7 +121,7 @@ let confirmed = null;
 document.querySelectorAll('[data-bulk]').forEach(button => button.addEventListener('click', () => {
     const ids = [...selected], approving = button.dataset.bulk === 'approve';
     $('confirmTitle').textContent = `${approving ? 'Approve' : 'Reject'} ${plural(ids.length, 'change')}?`;
-    $('confirmText').textContent = approving ? 'They go live for everyone straight away.' : 'They leave this list, and the weekly Excel sync won\'t suggest them again.';
+    $('confirmText').textContent = approving ? 'They go live for everyone straight away.' : 'They leave this list, and the daily sheet sync won\'t suggest them again.';
     $('confirmYes').textContent = `${approving ? 'Approve' : 'Reject'} ${ids.length}`;
     confirmed = () => decide(ids, button.dataset.bulk);
     $('confirmDialog').showModal();

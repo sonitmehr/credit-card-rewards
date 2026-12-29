@@ -1,0 +1,63 @@
+{% extends 'base.html' %}
+{% import 'parts.html' as parts with context %}
+{% macro rupees(amount) %}₹{{ '{:,}'.format(amount) }}{% endmacro %}
+
+{% block title %}Cashback check, a browser extension for the {{ main_card.name }}{% endblock %}
+{% block description %}Shows how much cashback a merchant will fetch with the {{ main_card.name }} on your bank's OTP page, while you can still cancel and pay with another card.{% endblock %}
+{% block view %}extension{% endblock %}
+{% block preview %}{{ parts.preview_tags(full_url(url_for('extension')), self.title(), self.description()) }}
+    {%- if site_url %}
+    <meta property="og:image" content="{{ full_url(asset('extension.png')) }}">
+    {%- endif %}
+{%- endblock %}
+{% block nav %}{{ parts.nav(cards) }}{% endblock %}
+
+{% block body %}
+<main>
+    <div class="card hero hero--short hero--picture">
+        <canvas class="engraving" aria-hidden="true"></canvas>
+        <div class="hero__main">
+            <h1>See your cashback before you pay</h1>
+            <p class="hero__lead">When your bank asks for the OTP, Cashback check tells you what the merchant will fetch with your {{ main_card.name }}. If it's nothing, you can still cancel and use another card.</p>
+            <div class="actions">
+                {% for browser, url in extension_stores %}
+                <a class="button" href="{{ url }}" target="_blank" rel="noopener">Add to {{ browser }}</a>
+                {% else %}
+                <p class="soon">Coming soon for Chrome and Edge</p>
+                {% endfor %}
+            </div>
+            <p class="hero__note">Free, for Chrome and Edge on a computer. Not made by {{ main_card.bank }}.</p>
+        </div>
+        <div class="hero__number" data-engraving-box>
+            <div class="hero__picture"><img src="{{ asset('extension.png') }}" width="960" height="924" alt="A made-up bank page that asks for an OTP. The bar at the top says: Swiggy will fetch 5% cashback, last tested 13 April 2026."></div>
+        </div>
+    </div>
+
+    <section class="promises">
+        <h2>How it works</h2>
+        <dl>
+            <div><dt>Tell it which card is yours</dt><dd>On your bank's page, it asks once whether you're paying with your {{ main_card.name }}. After that, it stays quiet for all your other cards.</dd></div>
+            <div><dt>See the rate and the date</dt><dd>It shows 5%, 1% or no cashback, and when a cardholder last tested that merchant. It has this site's merchant list inside, and gets newer ones with its updates.</dd></div>
+            <div><dt>Type a name if there's none</dt><dd>Amazon and some other shops ask for the OTP in a window of their own, which doesn't name the merchant. Type the name from your OTP message there, or finish paying on the bank's website.</dd></div>
+            <div><dt>Keep the limits in mind</dt><dd>It doesn't know how much you've spent. The 5% stops once you've earned {{ rupees(on_day(main_card.limits[0].most)) }} on a statement, and purchases under {{ rupees(on_day(main_card.rates.ON.minimum)) }} earn nothing.</dd></div>
+        </dl>
+    </section>
+
+    <section class="promises">
+        <h2>Your OTP stays yours</h2>
+        <dl>
+            <div><dt>It can't see what you type</dt><dd>It reads the text on your bank's page to find the merchant's name and your card's last four digits. It never reads the OTP field.</dd></div>
+            <div><dt>Nothing is sent</dt><dd>The merchant list is inside the extension, so it doesn't contact any website, not even this one.</dd></div>
+            <div><dt>It only runs on OTP pages</dt><dd>Your browser lets it work in two places: at Wibmo, the company that runs {{ main_card.bank }}'s OTP pages, and in Amazon's own OTP window.</dd></div>
+            <div><dt>You can check that</dt><dd>The <a href="https://github.com/sonitmehr/credit-card-rewards" target="_blank" rel="noopener">code</a> is public. There's also a short <a href="{{ url_for('extension_privacy') }}">privacy policy</a>.</dd></div>
+        </dl>
+    </section>
+</main>
+
+{{ parts.footer() }}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ asset('engraving.js') }}"></script>
+<script>new Engraving(document.querySelector('.engraving'));</script>
+{% endblock %}

@@ -2,7 +2,8 @@
 """
 Monthly Database Cleanup Script
 Cleans up rejected merchant approval submissions from MongoDB to optimize storage
-and keep the database clean and performant.
+and keep the database clean and performant. Also blanks the network addresses that
+older versions of the site saved with each suggestion.
 Runs locally and via GitHub Actions on the 1st of every month.
 """
 
@@ -33,13 +34,16 @@ MONGODB_URI = os.environ.get("MONGODB_URI", "").strip()
 DATABASE_NAME = (os.environ.get("DATABASE_NAME") or "sbi_cashback_tracking").strip()
 ADMIN_COLLECTION = (os.environ.get("ADMIN_COLLECTION") or "admin_approvals").strip()
 
-# Rejections of the weekly Excel sync are kept, because the sync checks them to avoid proposing the same change again
+# Rejections of the sheet sync are kept, because it checks them to avoid proposing the same change again. It signs as "weekly", from when it ran once a week.
 REMOVABLE = {"status": "rejected", "submitted_by": {"$ne": "weekly-excel-sync"}}
+
+# IPv4 and IPv6 addresses, such as 203.0.113.7 and 2001:db8::7
+NETWORK_ADDRESS = {"submitted_by": {"$regex": r"^[0-9a-fA-F]*[.:][0-9a-fA-F.:]*$"}}
 
 
 def cleanup_rejected_approvals():
     """
-    Finds and deletes rejected approval records, except those from the weekly Excel sync.
+    Finds and deletes rejected approval records, except those from the sheet sync.
     """
     if not MONGODB_URI:
         raise ValueError("MONGODB_URI environment variable is missing!")
@@ -70,6 +74,9 @@ def cleanup_rejected_approvals():
     print(f"  • Approved Approvals:     {approved_count}")
     print(f"  • Rejected (removable):   {rejected_count}")
     print("=" * 55)
+
+    blanked = admin_col.update_many(NETWORK_ADDRESS, {"$set": {"submitted_by": "visitor"}}).modified_count
+    print(f"\n🙈 Blanked {blanked} network address(es).")
 
     if rejected_count == 0:
         print("\n✨ No removable records found. Database is already clean!")

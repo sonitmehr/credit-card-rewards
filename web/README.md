@@ -10,9 +10,10 @@ Checks the cashback on credit card statements, and looks up what a merchant earn
 - Export to Excel, including what each person who shares the card owes
 - Look up a merchant, and link to any search with `#lookup/flipkart`. Merchants are listed under the names that statements print, grouped by brand for the HDFC Bank cards. For cards with a list of merchant category codes (MCCs), it also finds codes and kinds of shop ("petrol").
 - Anyone can suggest a merchant, a correction or an MCC, for the card they're looking at
-- Admin page at `/admin` to approve or reject suggestions
+- [Contribute page](#the-contribute-page) at `/contribute`, where people share the merchants on their statement without uploading it
+- Admin page at `/admin` to approve or reject suggestions. New names stay hidden from everyone else until then.
 
-Statements are parsed in memory. They are never written to disk or to the logs.
+When someone checks a statement, the server reads it in memory. It's never written to disk or to the logs.
 
 To try it without a real statement, use `tests/sample-statement.pdf`. It's made up, and its password is `demo1234`.
 
@@ -26,7 +27,9 @@ cp .env.example .env   # then fill it in
 python web/app.py
 ```
 
-Open http://localhost:5000. Without `MONGODB_URI`, the app uses the merchants in `merchants.csv` and `web/data/`, and can't save changes.
+Open http://localhost:5000. Without `MONGODB_URI`, the app uses the merchants in `merchants.csv` and `web/data/`, and can't save changes. With it, everything you suggest or approve is saved in that database, even if it's the live one.
+
+To try things safely, run `python try_locally.py` instead (after `pip install -r requirements-dev.txt`). It opens the site at http://localhost:5001 with a pretend database that has the live site's lists. The admin password is `test`, and stopping it forgets everything.
 
 ## Data
 
@@ -41,6 +44,24 @@ Open http://localhost:5000. Without `MONGODB_URI`, the app uses the merchants in
 Approved merchants, and the MCCs approved with them, are in MongoDB. Those with a `list` field belong to the card with that `list`, and those without one to the SBI card.
 
 When a bank changes a card's rules, edit the card's file. The page and the Excel file both follow it. To keep older statements right, give each value the day it starts, such as `{ "2023-07-01": 100, "2026-04-21": 249 }`. If the file has a `checked` date, change that too.
+
+## The Contribute page
+
+The visitor's browser does all of this:
+
+1. **Read the PDF:** PDF.js opens it, and `static/statements.js` finds the purchases.
+2. **Compare the names:** `static/merchants.js` ignores payment companies such as `RAZ*`, cities, "Pvt Ltd" and small spelling mistakes. It leaves out names the list already has, and sorts the rest into new spellings, new merchants, and ones the bank paid a different rate for. Names that could be personal, such as a doctor or a small local shop, start unticked.
+3. **Fill in the rates:** from what the bank paid, or from the same merchant on the list. The bank's payments only help on HDFC Bank statements since April 2026. SBI Card prints one total for the whole statement, so people pick those rates themselves.
+4. **Send what's ticked:** to `/save-merchant-changes`, for an admin to approve or reject. If a name is sent again while it waits, the admin page counts it instead of listing it twice.
+
+What keeps people safe:
+
+- Only step 4 sends anything, and the page shows the exact message first.
+- `CONTRIBUTE_POLICY` in `app.py` has the browser block requests to any other site, and block every request from the part of PDF.js that opens the file.
+- The database gets no network address or anything else about the sender. Your hosting provider's own request logs may still have addresses for a while.
+- The site takes at most 1,000 suggestions a day (`MAX_SUGGESTIONS_PER_DAY`), so nobody can fill up the database.
+
+To update PDF.js, replace the files in `static/pdfjs/` with the ones from `legacy/build/` in the [pdfjs-dist](https://www.npmjs.com/package/pdfjs-dist) package.
 
 ## Add a card
 
@@ -60,7 +81,7 @@ When a bank changes a card's rules, edit the card's file. The page and the Excel
 3. Add the names of well-known brands to `data/names-<reader>.csv`, exactly as statements print them. In `Seen on`, put the `bank` whose statements they are from. The page marks names from another bank.
 
    Also add the parts that give a brand away, such as `INSTAMART`, with nothing in `Seen on`. New names with such a part earn the brand's rate too, so make sure no other shop's name contains it.
-4. For a new bank, write a function that returns the same fields as `parse_hdfc_statement` in `helpers/hdfc.py`. Add it to `READERS` in `app.py`, and teach `read_statement` to recognise the bank's statements.
+4. For a new bank, write a function that returns the same fields as `parse_hdfc_statement` in `helpers/hdfc.py`. Add it to `READERS` in `app.py`, and teach `read_statement` to recognise the bank's statements. The Contribute page needs the same reader in JavaScript: add it to `readStatement` in `static/statements.js`. In `tests/test_contribute.py`, check that both give the same rows.
 5. Test it with a made-up statement, like `tests/hdfc-statement.txt`. Never commit a real one.
 
 ## Settings
@@ -75,7 +96,27 @@ Set these in `.env` locally, or in the hosting provider's settings. Never commit
 | `SECRET_KEY` | Signs the admin session. Without it, admins are logged out on every restart. |
 | `URL_PREFIX` | Path the app is served under, such as `/credit-card-rewards`. Leave empty for the site root. |
 | `SITE_URL` | The site's public address. Link previews use it, and Firebase's free addresses forward to it. Leave empty locally. |
+| `EXTENSION_URL`, `EDGE_EXTENSION_URL` | The extension's pages in the Chrome Web Store and in Microsoft Edge Add-ons. Until one is set, the site says that the extension is coming soon. |
 | `PORT` | Local port (default 5000) |
+
+## Mails about suggestions
+
+Every day at 11:30 AM Indian time, a GitHub Actions job (`.github/workflows/weekly_excel_sync.yml`) compares the community's spreadsheet with the site's list. What's new or changed waits at `/admin` until you approve it. The job then runs `notify_admin.py`, which mails you about everything that arrived since the last mail, from the spreadsheet and from visitors. If there's nothing new, it sends nothing.
+
+To switch the mails on with a Gmail account:
+
+1. In your Google Account, turn on 2-Step Verification, then create an [app password](https://myaccount.google.com/apppasswords). It lets the job send mail without knowing your real password, and you can delete it at any time.
+2. On GitHub, open the repository's Settings, then Secrets and variables, then Actions. Add these repository secrets:
+
+   | Name | Value |
+   |---|---|
+   | `SMTP_USER` | The Gmail address to send from |
+   | `SMTP_PASSWORD` | The app password |
+   | `ADMIN_EMAIL` | Where to send the mails, if that's another address |
+
+3. To try it, open the Actions tab, choose **Daily Sheet Sync and Mail** and click **Run workflow**. The first mail has everything that's waiting.
+
+For another mail provider, also set `SMTP_HOST` and `SMTP_PORT` in the workflow. The job's log is public if the repository is, so it only has numbers in it. GitHub pauses scheduled jobs in public repositories after 60 days without activity. You can switch them back on in the Actions tab.
 
 ## Tests
 
@@ -84,7 +125,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The tests use an in-memory database, so they never touch the real one.
+The tests use an in-memory database, so they never touch the real one. Those for the Contribute page run its JavaScript with [Node.js](https://nodejs.org) 22 or newer, and are skipped without it.
 
 ## Deploy to Firebase
 

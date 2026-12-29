@@ -8,6 +8,8 @@ from firebase_functions import https_fn, options
 
 os.environ.setdefault('URL_PREFIX', '/credit-card-rewards')
 os.environ.setdefault('SITE_URL', 'https://projects.sonitmehrotra.com/credit-card-rewards')  # change this to deploy your own copy
+os.environ.setdefault('EXTENSION_URL', '')  # the extension's page in the Chrome Web Store, once it's published
+os.environ.setdefault('EDGE_EXTENSION_URL', '')  # and its page in Microsoft Edge Add-ons
 
 
 @https_fn.on_request(

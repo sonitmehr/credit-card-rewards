@@ -1,14 +1,11 @@
 /* The main page: check a statement, or look up what a merchant or MCC earns. */
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const LIMIT_MB = 16;
-
 const engravings = { hero: new Engraving($('heroEngraving')), result: new Engraving($('resultEngraving')), lookup: new Engraving($('lookupEngraving')) };
 
 let statement = null;      // what the server read from the PDF
 let rows = [];             // one per transaction: { txn, mode, person, ...its elements }
 let people = ['User'];
-let merchantModes = [];    // [name in lower case, mode], longest name first. The mode is '' if the bank doesn't always pay the same.
+let list = { modes: [], brands: [] };  // the card's merchants, as [name in lower case, mode], longest name first. The mode is '' if the bank doesn't always pay the same.
 let merchantMccs = [];     // [name in lower case, list of MCCs], longest name first
 let mccs = {};             // code: [what it covers, search words]
 const excludedFor = Object.fromEntries((CARD.excluded ?? []).flatMap(group => group.codes.map(code => [code, group.category])));
@@ -22,55 +19,16 @@ const percentLabels = Object.fromEntries(PERCENTS.map(percent => [percent, perce
 
 const rupees = amount => (amount < 0 ? '−₹' : '₹') + Math.abs(amount).toLocaleString('en-IN', { minimumFractionDigits: Number.isInteger(amount) ? 0 : 2, maximumFractionDigits: 2 });
 const mccLines = codes => codes.map(code => mccLine(code, mccs[code]?.[0]));
-const lettersIn = text => (text.match(/[\p{L}\p{N}]/gu) || []).length;
-const bare = text => text.toLowerCase().replace(/\s+/g, '');
-
-/** A merchant's name as printed. HDFC Bank puts the city right behind it, so that gets a lighter colour. */
-const CITY = /^(.*\S)(www\..*|https?:.*|(?:navi )?mumbai|(?:new )?delhi|bangalore|bengaluru|gurgaon|gurugram|noida|hyderabad|chennai|pune|kolkata|ahmedabad|jaipur|thane)$/i;
-function printedName(name) {
-    const [, shop = name, city] = name.match(CITY) ?? [];
-    return h('span', { class: 'name' }, shop, city && h('span', { class: 'city' }, city));
-}
-
-const longestFirst = (a, b) => b[0].length - a[0].length;
-
-/** The longest entry wins, so a specific merchant beats a shorter, more general one.
- *  If two names differ only in spaces, the one without extra spaces wins.
- *  Names with fewer than 3 letters or digits (such as "-") would match almost anything, so skip them.
- *  Keep in step with resolve_mode_from_csv in helpers/utils.py. */
-function byLength(map) {
-    return Object.entries(map).sort(([a], [b]) => a.length - b.length).map(([name, value]) => [tidy(name), value])
-        .filter(([name]) => lettersIn(name) >= 3).sort(longestFirst);
-}
-function findMerchant(name, entries) {
-    const printed = tidy(name);
-    return entries.find(([entry]) => printed.includes(entry))?.[1] ?? null;
-}
 
 const loaded = Promise.all([
     fetch(`${BASE}/get-merchants-map?card=${CARD.id}`).then(reply => reply.json()).then(data => {
-        merchantModes = byLength(data.merchants_map);
+        list = { modes: byLength(data.merchants_map), brands: byLength(data.brand_parts) };
         merchantMccs = byLength(data.mcc_map);
     }),
     fetch(MCC_CODES_URL).then(reply => reply.json()).then(data => { mccs = data; }),
 ]).catch(error => console.error('Could not load the merchant list:', error));
 
 /* ---------- Moving between views ---------- */
-
-async function showView(view, change = () => {}) {
-    const swap = () => {
-        change();
-        document.body.dataset.view = view;
-        for (const name of ['start', 'results', 'lookup']) $(name + 'View').hidden = name !== view;
-        document.querySelectorAll('[data-tab]').forEach(link => link.setAttribute('aria-current', (link.dataset.tab === 'lookup') === (view === 'lookup') ? 'page' : 'false'));
-        scrollTo(0, 0);
-    };
-    // Animate the change, except while the page is still loading
-    if (!document.startViewTransition || document.readyState === 'loading' || document.body.dataset.view === view) return swap();
-    const transition = document.startViewTransition(swap);
-    transition.ready.catch(() => {});  // the browser may skip the animation, such as when the window is resized
-    await transition.updateCallbackDone;
-}
 
 function followLink() {
     const [tab, query] = location.hash.slice(1).split('/');
@@ -114,79 +72,17 @@ function sentHere() {
 
 /* ---------- Opening a statement ---------- */
 
-const emptyDrop = { title: $('dropTitle').textContent, hint: $('dropHint').textContent };
-if (matchMedia('(pointer: coarse)').matches) Object.assign(emptyDrop, { title: 'Choose your statement PDF', hint: `Up to ${LIMIT_MB} MB` });
-let chosenFile = null;
-showChosenFile();
-
-function uploadProblem(message) {
-    $('uploadError').textContent = message;
-    $('uploadError').hidden = !message;
-}
-
-function showChosenFile() {
-    $('dropTitle').textContent = chosenFile?.name ?? emptyDrop.title;
-    $('dropHint').textContent = chosenFile ? 'Ready. Choose a different file' : emptyDrop.hint;
-    $('dropIcon').setAttribute('href', chosenFile ? '#icon-check' : '#icon-file');
-}
-
-function chooseFile(file) {
-    if (!file) return;
-    if (file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) return uploadProblem(`That isn't a PDF. Choose the statement PDF that ${CARD.bank} emails you.`);
-    if (file.size > LIMIT_MB * 1024 * 1024) return uploadProblem(`That file is over ${LIMIT_MB} MB, which is too big for a statement.`);
-    chosenFile = file;
-    uploadProblem('');
-    showChosenFile();
-    $('passwordInput').focus();
-}
-
-$('fileInput').addEventListener('change', event => chooseFile(event.target.files[0]));
-
-// Drop anywhere on the page, so a near miss doesn't make the browser leave to open the PDF
-addEventListener('dragover', event => {
-    event.preventDefault();
-    $('uploadArea').classList.add('is-over');
-});
-addEventListener('dragleave', event => { if (!event.relatedTarget) $('uploadArea').classList.remove('is-over'); });
-addEventListener('drop', event => {
-    event.preventDefault();
-    $('uploadArea').classList.remove('is-over');
-    if (document.body.dataset.view === 'start') chooseFile(event.dataTransfer.files[0]);
-});
-
-$('showPassword').addEventListener('click', event => {
-    const show = $('passwordInput').type === 'password';
-    $('passwordInput').type = show ? 'text' : 'password';
-    event.target.textContent = show ? 'Hide' : 'Show';
-    event.target.setAttribute('aria-pressed', show);
-});
-
-$('uploadForm').addEventListener('submit', async event => {
-    event.preventDefault();
-    if (!chosenFile) return uploadProblem('Choose your statement PDF first.');
-    const form = new FormData(), button = $('parseBtn');
+onStatement(async (file, password) => {
+    const form = new FormData();
     form.append('card', CARD.id);
-    form.append('file', chosenFile);
-    form.append('password', $('passwordInput').value);
-    uploadProblem('');
-    button.disabled = true;
-    button.textContent = 'Reading your statement…';
-    engravings.hero.setBusy(true);
-    try {
-        const response = await fetch(BASE + '/upload', { method: 'POST', body: form });
-        const result = await response.json();
-        if (!result.success) throw new Error(result.error || 'Could not read that PDF.');
-        await loaded;
-        await openOn(result.card, result.data);
-    } catch (error) {
-        uploadProblem(error instanceof TypeError || error instanceof SyntaxError ? 'Could not reach the server. Check your connection and try again.' : error.message);
-        if (/password/i.test(error.message)) $('passwordInput').select();
-    } finally {
-        button.disabled = false;
-        button.textContent = 'Check my cashback';
-        engravings.hero.setBusy(false);
-    }
-});
+    form.append('file', file);
+    form.append('password', password);
+    const result = await fetch(BASE + '/upload', { method: 'POST', body: form }).then(response => response.json())
+        .catch(() => { throw new Error('Could not reach the server. Check your connection and try again.'); });
+    if (!result.success) throw new Error(result.error || 'Could not read that PDF.');
+    await loaded;
+    await openOn(result.card, result.data);
+}, engravings.hero);
 
 $('openSaved').addEventListener('click', () => $('jsonFileInput').click());
 $('jsonFileInput').addEventListener('change', async event => {
@@ -206,37 +102,21 @@ $('jsonFileInput').addEventListener('change', async event => {
 
 /* ---------- The statement ---------- */
 
-/** "05 Jan 27" as "2027-01-05", so dates can be compared as text. */
-function isoDate(text = '') {
-    const [day, month, year] = text.split(' ');
-    return `20${(year || '').slice(-2)}-${String(MONTHS.indexOf(month) + 1).padStart(2, '0')}-${day}`;
-}
-
-/** A card's rule on a day. If a rule has changed, the card's file says from which day each value counts. */
-function onDay(rule, day) {
-    return typeof rule === 'object' ? Object.entries(rule).sort().reverse().find(([since]) => since <= day)?.[1] : rule;
-}
-
-const paise = txn => Math.round(Math.abs(parseFloat(txn.Amount)) * 100);
-const minimumFor = ({ txn, mode }) => onDay(CARD.rates[mode]?.minimum, isoDate(txn['Transaction date']));
-const isTooSmall = row => paise(row.txn) < minimumFor(row) * 100;
-
 /** In paise. Same rule as the Excel file: nothing under the minimum, and each transaction is rounded. Refunds count against you. */
-function cashbackOn(row) {
-    if (!row.mode || isTooSmall(row)) return 0;
-    const cashback = paise(row.txn) * CARD.rates[row.mode].percent / 100;
-    return (CARD.whole_rupees ? Math.floor(cashback / 100) * 100 : Math.round(cashback)) * (row.txn.Type === 'C' ? -1 : 1) || 0;
+function cashbackOn({ txn, mode }) {
+    if (!mode || isTooSmall(CARD, txn, mode)) return 0;
+    const cashback = paise(txn) * CARD.rates[mode].percent / 100;
+    return (CARD.whole_rupees ? Math.floor(cashback / 100) * 100 : Math.round(cashback)) * (txn.Type === 'C' ? -1 : 1) || 0;
 }
 
 async function openStatement(data, selections = [], names = ['User']) {
     statement = data;
     people = [...names];
     const codeOf = Object.fromEntries(Object.entries(CARD.rates).map(([code, rate]) => [rate.name, code]));
-    // HDFC Bank's statements show what some purchases were paid, which tells us about merchants that aren't on the list yet
-    const codePaying = percent => Object.keys(CARD.rates).findLast(code => CARD.rates[code].percent === percent);
     rows = data['Transactions Details'].map((txn, i) => ({
         txn,
-        mode: codeOf[selections[i]?.mode] || findMerchant(txn['Transaction Name'], merchantModes) || codePaying(txn['Cashback percent']) || '',
+        // HDFC Bank's statements show what some purchases were paid, which tells us about merchants that aren't on the list yet
+        mode: codeOf[selections[i]?.mode] || findMerchant(txn['Transaction Name'], list.modes) || modePaying(CARD, txn['Cashback percent']) || '',
         person: people.includes(selections[i]?.done_by) ? selections[i].done_by : people[0],
     }));
     if (location.hash.startsWith('#lookup')) history.replaceState(null, '', '#statement');
@@ -290,7 +170,7 @@ const sum = (items, amount) => items.reduce((total, item) => total + amount(item
 function noteOn(row) {
     const { txn, mode } = row, paidOn = txn['Cashback date']?.replace(/ \d+$/, '');
     if (paidOn) return `${txn.Type === 'C' ? 'taken back' : 'paid'} ${txn['Cashback percent'] === CARD.rates[mode]?.percent ? '' : `${txn['Cashback percent']}% on `}${paidOn}`;
-    if (CARD.rates[mode]?.percent && isTooSmall(row)) return `under ${rupees(minimumFor(row))}`;
+    if (CARD.rates[mode]?.percent && isTooSmall(CARD, txn, mode)) return `under ${rupees(minimumFor(CARD, txn, mode))}`;
     return txn.Waiting && cashbackOn(row) ? 'on next statement' : '';
 }
 
@@ -320,7 +200,7 @@ function update() {
 
     engravings.result.show(rupees((received ?? totals.expected) / 100));
     $('cardLabel').textContent = received === null ? 'Cashback expected' : 'Cashback received';
-    const varies = rows.some(row => !row.mode && findMerchant(row.txn['Transaction Name'], merchantModes) === '');
+    const varies = rows.some(row => !row.mode && findMerchant(row.txn['Transaction Name'], list.modes) === '');
     const [title, detail] = verdict({ ...totals, received, missing: count.missing, varies });
     $('verdict').textContent = title;
     $('verdictDetail').textContent = detail;
@@ -372,9 +252,8 @@ function filterRows(key) {
 }
 
 $('startOver').addEventListener('click', () => {
-    statement = chosenFile = null;
-    $('uploadForm').reset();
-    showChosenFile();
+    statement = null;
+    clearForm();
     showView('start');
 });
 
@@ -470,11 +349,10 @@ async function downloadExcel() {
 function merchantChanges() {
     const changes = new Map();
     for (const { txn, mode } of rows) {
-        const name = txn['Transaction Name'].trim(), known = findMerchant(name, merchantModes);
-        if (!mode || known === '' || lettersIn(name) < 3 || changes.has(name.toLowerCase())) continue;
-        // Where the list has every way a brand is printed, one it doesn't have yet is worth sharing too
-        const isNew = !known || (CARD.brands && !merchantModes.some(([entry]) => bare(entry) === bare(name)));
-        if (mode !== known || isNew) changes.set(name.toLowerCase(), { merchant_name: name, mode, known: mode === known ? null : known, action_type: isNew ? 'new' : 'update' });
+        const printed = txn['Transaction Name'].trim(), known = findMerchant(printed, list.modes), isNew = isNewName(printed, list);
+        const name = nameToShare(printed, findMerchant(printed, list.brands)), key = tidy(name);
+        if (!mode || known === '' || lettersIn(name) < 3 || changes.has(key)) continue;
+        if (mode !== known || isNew) changes.set(key, { merchant_name: name, mode, known: mode === known ? null : known, action_type: isNew ? 'new' : 'update' });
     }
     return [...changes.values()];
 }
@@ -504,7 +382,7 @@ $('shareSend').addEventListener('click', async () => {
     try {
         await post('/save-merchant-changes', { card: CARD.id, changes });
         // Count them as known here, so this page stops asking about them
-        merchantModes = [...changes.map(change => [tidy(change.merchant_name), change.mode]), ...merchantModes].sort(longestFirst);
+        list.modes = [...changes.map(change => [tidy(change.merchant_name), change.mode]), ...list.modes].sort(longestFirst);
         update();
         $('shareDialog').close();
         toast(`Sent ${plural(changes.length, 'merchant')} for review. Thank you.`);

@@ -9,16 +9,12 @@ import json
 import os
 import re
 import struct
-import sys
 from datetime import datetime
 
-import mongomock
 import openpyxl
-import pymongo
 import pytest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path[:0] = [os.path.join(ROOT, 'web'), ROOT]
+from conftest import ROOT
 
 # A made-up statement, as pdfplumber reads HDFC Bank's real ones
 with open(os.path.join(ROOT, 'tests', 'hdfc-statement.txt'), encoding='utf-8') as f:
@@ -35,25 +31,6 @@ Balance Credits Debits Charges
 20/06/2025 CC PAYMENT 0000000 PayZapp (Ref# 0000000) 512.00 Cr
 25/06/2025 PYU*Swiggy Food Bangalore 913.00
 '''
-
-
-@pytest.fixture
-def load_app(monkeypatch):
-    """Returns a function that starts a fresh copy of the app with the given settings."""
-    def load(database=True, prefix='', password='test-password', site_url=''):
-        client = mongomock.MongoClient()
-        monkeypatch.setattr(pymongo, 'MongoClient', lambda *args, **kwargs: client)
-        monkeypatch.setenv('MONGODB_URI', 'mongodb://test.invalid' if database else '')
-        monkeypatch.setenv('DATABASE_NAME', 'test')
-        monkeypatch.setenv('ADMIN_PASSWORD', password)
-        monkeypatch.setenv('SECRET_KEY', 'test-key')
-        monkeypatch.setenv('URL_PREFIX', prefix)
-        monkeypatch.setenv('SITE_URL', site_url)
-        for name in ('app', 'config', 'sync_excel_merchants', 'cleanup_db'):
-            sys.modules.pop(name, None)
-        import app
-        return app, client['test']
-    return load
 
 
 def save(client, name, mode, card=None):
@@ -349,12 +326,12 @@ def test_each_merchant_list_is_separate(load_app):
 
     def listed(card):
         merchants = client.get(f'/api/merchants/all?card={card}').json['merchants']
-        return {merchant['name']: merchant.get('pending_mode', merchant['mode']) for merchant in merchants}
+        return {merchant['name']: merchant['mode'] for merchant in merchants}
 
     db.merchants.insert_one({'name': 'FLIPKART', 'mode': 'ON', 'status': 'approved'})  # on the SBI list, which has no name
     assert save(client, 'FLIPKART', 'SWIGGY').status_code == 400, 'not a rate of the SBI card'
     assert save(client, 'FLIPKART', 'OFF', 'hdfc-swiggy').json['success']
-    assert listed('hdfc-swiggy')['FLIPKART'] == 'OFF', 'waiting for review'
+    assert 'FLIPKART' not in listed('hdfc-swiggy'), 'waiting for review'
     assert listed('sbi-cashback')['FLIPKART'] == 'ON'
     assert '"card": "hdfc-swiggy"' in client.get('/admin/dashboard').text
 
@@ -579,3 +556,43 @@ def test_excel_shares_one_limit_between_two_rates(load_app):
     sheet = openpyxl.load_workbook(io.BytesIO(response.data)).active
     here = 'I2:I2,"<>Next statement"'
     assert sheet['C5'].value == f'=MIN(1500,SUMIFS(F2:F2,E2:E2,"SWIGGY",{here})+SUMIFS(F2:F2,E2:E2,"ON",{here}))+MIN(1000,SUMIFS(F2:F2,E2:E2,"OFF",{here}))'
+
+
+def test_the_extension_has_its_own_page(load_app):
+    app, _ = load_app(site_url='https://cards.example.com')
+    client = app.app.test_client()
+    page = client.get('/extension').get_data(as_text=True)
+    assert 'Coming soon for Chrome and Edge' in page and 'Add to ' not in page, 'until a store has it'
+    assert '/extension/privacy' in page and '₹2,000' in page and '₹100' in page
+    assert '<link rel="canonical" href="https://cards.example.com/extension">' in page
+    policy = client.get('/extension/privacy').get_data(as_text=True)
+    assert 'What it sends' in policy and 'Limited Use' in policy
+
+
+
+def test_the_extension_page_links_to_the_stores_that_have_it(load_app, monkeypatch):
+    for settings, shown, missing in [
+        ({'EXTENSION_URL': 'https://chrome.example/sample', 'EDGE_EXTENSION_URL': ''}, ['Add to Chrome'], ['Add to Edge', 'Coming soon']),
+        ({'EXTENSION_URL': '', 'EDGE_EXTENSION_URL': 'https://edge.example/sample'}, ['Add to Edge'], ['Add to Chrome', 'Coming soon']),
+        ({'EXTENSION_URL': 'https://chrome.example/sample', 'EDGE_EXTENSION_URL': 'https://edge.example/sample'}, ['Add to Chrome', 'Add to Edge'], ['Coming soon']),
+    ]:
+        for name, value in settings.items():
+            monkeypatch.setenv(name, value)
+        app, _ = load_app()
+        page = app.app.test_client().get('/extension').get_data(as_text=True)
+        assert all(text in page for text in [*shown, *(f'href="{url}"' for url in settings.values() if url)]) and not any(text in page for text in missing)
+
+
+def test_only_the_sbi_card_offers_the_extension(load_app):
+    app, _ = load_app()
+    client = app.app.test_client()
+    assert client.get('/').get_data(as_text=True).count('Try our extension') == 2, 'under the statement form, and under the search'
+    assert 'Try our extension' not in client.get('/hdfc-swiggy').get_data(as_text=True), 'it does not work for other cards'
+
+
+def test_the_policy_names_the_places_where_the_extension_runs(load_app):
+    app, _ = load_app()
+    with open(os.path.join(ROOT, 'extension', 'manifest.json'), encoding='utf-8') as file:
+        places = json.load(file)['content_scripts'][0]['matches']
+    policy = app.app.test_client().get('/extension/privacy').get_data(as_text=True)
+    assert all(place.removeprefix('https://').removeprefix('*.').removesuffix('/*') in policy for place in places)

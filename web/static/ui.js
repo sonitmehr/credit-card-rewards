@@ -34,6 +34,22 @@ function toast(message, isError = false) {
     setTimeout(() => note.remove(), isError ? 9000 : 6000);
 }
 
+/** Shows one of the page's views: "results" is the section with the id "resultsView". */
+async function showView(view, change = () => {}) {
+    const swap = () => {
+        change();
+        document.body.dataset.view = view;
+        document.querySelectorAll('.view').forEach(section => { section.hidden = section.id !== `${view}View`; });
+        document.querySelectorAll('[data-tab]').forEach(link => link.setAttribute('aria-current', (link.dataset.tab === 'lookup') === (view === 'lookup') ? 'page' : 'false'));
+        scrollTo(0, 0);
+    };
+    // Animate the change, except while the page is still loading
+    if (!document.startViewTransition || document.readyState === 'loading' || document.body.dataset.view === view) return swap();
+    const transition = document.startViewTransition(swap);
+    transition.ready.catch(() => {});  // the browser may skip the animation, such as when the window is resized
+    await transition.updateCallbackDone;
+}
+
 /** Sends JSON and returns the reply. Throws with the server's own message if it refuses. */
 async function post(path, body) {
     let response;

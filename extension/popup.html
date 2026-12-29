@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Cashback check</title>
+    <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+    <header><h1>Cashback check</h1></header>
+    <main>
+        <section id="page" hidden></section>
+        <section id="lookup">
+            <h2>Look up a merchant</h2>
+            <p class="detail" id="hint">The answer also shows up by itself on your bank's OTP page.</p>
+        </section>
+        <details id="report" hidden>
+            <summary>Something wrong with this page?</summary>
+            <p>Copy these details into a <a href="https://github.com/sonitmehr/credit-card-rewards/issues" target="_blank" rel="noopener">report</a>. They show the page's address and its text, with the numbers hidden. What you typed isn't in here. Reports are public, so take out your name if you see it.</p>
+            <textarea id="details" rows="7" spellcheck="false" aria-label="Page details"></textarea>
+            <button class="button" id="copy" type="button">Copy details</button>
+        </details>
+    </main>
+    <footer>
+        <p id="card" hidden></p>
+        <p id="about"></p>
+        <p class="links">
+            <a href="https://projects.sonitmehrotra.com/credit-card-rewards/extension" target="_blank" rel="noopener">Website</a>
+            <a href="https://projects.sonitmehrotra.com/credit-card-rewards/extension/privacy" target="_blank" rel="noopener">Privacy</a>
+            <a href="https://github.com/sonitmehr/credit-card-rewards/issues" target="_blank" rel="noopener">Report a problem</a>
+        </p>
+    </footer>
+    <script src="list.js"></script>
+    <script src="parts.js"></script>
+    <script src="popup.js"></script>
+</body>
+</html>

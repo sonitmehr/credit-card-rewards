@@ -1,14 +1,15 @@
-from flask import Flask, abort, request, jsonify, render_template, send_file, session, redirect, url_for
+from flask import Flask, abort, g, request, jsonify, render_template, send_file, session, redirect, url_for
 import csv
 import gzip
 import hashlib
 import hmac
 import json
 import logging
+import mimetypes
 import os
 import re
 import secrets
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from functools import lru_cache
 from urllib.parse import urljoin
 from openpyxl import Workbook
@@ -19,7 +20,7 @@ from helpers.hdfc import hdfc_card_name, is_hdfc_statement, parse_hdfc_statement
 from helpers.utils import PasswordError, read_pdf_as_string, resolve_mode_from_csv, parse_statement, is_usable_pattern
 try:
     from config import (
-        get_merchants_from_db, get_mccs_from_db, save_merchant_for_approval, get_pending_approvals,
+        get_merchants_from_db, get_mccs_from_db, save_merchant_for_approval, count_suggestions_since, get_pending_approvals,
         approve_merchant, reject_merchant, initialize_merchants_from_csv, ADMIN_PASSWORD
     )
     print("Using cloud MongoDB configuration")
@@ -27,7 +28,7 @@ except Exception as e:
     print(f"Cloud MongoDB config failed: {e}")
     print("Falling back to local MongoDB configuration")
     from config_local import (
-        get_merchants_from_db, get_mccs_from_db, save_merchant_for_approval, get_pending_approvals,
+        get_merchants_from_db, get_mccs_from_db, save_merchant_for_approval, count_suggestions_since, get_pending_approvals,
         approve_merchant, reject_merchant, initialize_merchants_from_csv, ADMIN_PASSWORD
     )
 
@@ -57,6 +58,9 @@ URL_PREFIX = f'/{URL_PREFIX}' if URL_PREFIX else ''
 # The site's public address, e.g. https://cards.example.com/credit-card-rewards. Empty when it runs locally.
 SITE_URL = os.environ.get('SITE_URL', '').strip().rstrip('/')
 
+# The extension's pages in the Chrome Web Store and in Microsoft Edge Add-ons. Until one is set, the site says that the extension is coming.
+EXTENSION_STORES = [(browser, os.environ[name].strip()) for browser, name in (('Chrome', 'EXTENSION_URL'), ('Edge', 'EDGE_EXTENSION_URL')) if os.environ.get(name, '').strip()]
+
 # True on Google Cloud and Render, where the site is always HTTPS
 IS_HOSTED = bool(os.environ.get('K_SERVICE') or os.environ.get('RENDER')) and not os.environ.get('FUNCTIONS_EMULATOR')
 
@@ -64,7 +68,10 @@ IS_HOSTED = bool(os.environ.get('K_SERVICE') or os.environ.get('RENDER')) and no
 ALLOWED_EXTENSIONS = {'pdf'}
 NEXT_STATEMENT = 'Next statement'  # in the Excel file, when a purchase's cashback is still to come
 MAX_CHANGES_PER_REQUEST = 200
+MAX_SUGGESTIONS_PER_DAY = 1000  # from everyone together, so nobody can fill up the database
 MAX_MERCHANT_NAME_LENGTH = 120
+RATE_SOURCES = {'bank', 'list', 'you'}  # how the sender knew a rate: the bank paid it, the list has it for the same merchant, or they picked it
+mimetypes.add_type('text/javascript', '.mjs')  # Windows may not know it, and browsers only run modules sent as JavaScript
 COMPRESSIBLE = {'text/html', 'text/css', 'text/javascript', 'application/javascript', 'application/json', 'image/svg+xml'}
 app.config.update(
     MAX_CONTENT_LENGTH=16 * 1024 * 1024,  # 16MB max file size
@@ -126,6 +133,23 @@ def compress(response):
     return response
 
 
+# What the browser lets the Contribute page do. It may only talk to this site, so what it says about statements can be checked.
+CONTRIBUTE_POLICY = ("default-src 'none'; script-src 'self' 'nonce-{}'; worker-src 'self'; connect-src 'self'; font-src 'self'; img-src 'self' data:; "
+                     "style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+@app.after_request
+def restrict(response):
+    """
+    Stop the page that opens statements from sending them elsewhere, and the PDF reader it runs from sending anything at all.
+    """
+    if 'nonce' in g:
+        response.headers['Content-Security-Policy'] = CONTRIBUTE_POLICY.format(g.nonce)
+    elif request.path.startswith('/static/pdfjs/'):
+        response.headers['Content-Security-Policy'] = "default-src 'none'"
+    return response
+
+
 @lru_cache(maxsize=None)
 def file_hash(path, modified):
     with open(path, 'rb') as f:
@@ -175,7 +199,7 @@ def load_card(card_id):
 MCC_CODES = load_json('static', 'data', 'mcc-codes.json')
 CARDS = {card_id: load_card(card_id) for card_id in CARD_IDS}
 MAIN_CARD = CARDS[CARD_IDS[0]]
-app.jinja_env.globals.update(card=MAIN_CARD, main_card=MAIN_CARD, site_url=SITE_URL)
+app.jinja_env.globals.update(card=MAIN_CARD, main_card=MAIN_CARD, site_url=SITE_URL, extension_stores=EXTENSION_STORES)
 app.jinja_env.policies['json.dumps_kwargs'] = {'sort_keys': False}  # pages list a card's rates as its file does, from high to low
 
 
@@ -256,6 +280,17 @@ def names_for(card):
     return [row for row in NAMES[card['reader']] if row['Brand'] in card.get('brands', {})]
 
 
+def brand_parts(card):
+    """
+    The parts that give a brand away, such as INSTAMART for Swiggy.
+    """
+    return {row['Merchant Name']: row['Brand'] for row in names_for(card) if not row['Seen on']}
+
+
+def count_merchants(card):
+    return len({row['Merchant Name'] for row in names_for(card) if row['Seen on']} | merchants_map[card['list']].keys())
+
+
 def merchants_on(card):
     """
     What each merchant earns on a card. '' means that the bank doesn't always pay the same under that name.
@@ -278,26 +313,50 @@ def index(card_id):
     if card_id not in CARDS:
         abort(404)
     card = CARDS[card_id]
-    whole_names = {row['Merchant Name'] for row in names_for(card) if row['Seen on']} | merchants_map[card['list']].keys()
-    return render_template('index.html', card=card, cards=CARDS.values(), merchant_count=len(whole_names))
+    return render_template('index.html', card=card, cards=CARDS.values(), merchant_count=count_merchants(card))
+
+
+@app.route('/contribute')
+def contribute():
+    """
+    Where people share the merchant names on their statement. Their browser reads the PDF, so nothing here receives it.
+    """
+    g.nonce = secrets.token_urlsafe(16)  # lets only this page's own scripts run
+    return render_template('contribute.html', cards=CARDS.values(), rules=CARDS, counts={card_id: count_merchants(card) for card_id, card in CARDS.items()})
+
+
+@app.route('/extension')
+def extension():
+    """
+    What the browser extension does, and where to get it. It only works for the main card.
+    """
+    return render_template('extension.html', cards=CARDS.values())
+
+
+@app.route('/extension/privacy')
+def extension_privacy():
+    """
+    The extension's privacy policy. The browsers' stores link to it, so its address has to stay the same.
+    """
+    return render_template('extension_privacy.html', cards=CARDS.values())
 
 
 @app.route('/get-merchants-map')
 def get_merchants_map():
     """
-    Return the merchants mapping for prefilling modes in the UI, and the MCCs known for each merchant.
+    Return the merchants mapping for prefilling modes in the UI, which of those are only parts of names, and the MCCs known for each merchant.
     """
     if not merchants_map[MAIN_CARD['list']]:
         load_merchants()  # the database was out of reach when the app started
     card = chosen_card(request.args.get('card'))
-    return jsonify({'merchants_map': merchants_on(card), 'mcc_map': mcc_map[card['list']]})
+    return jsonify({'merchants_map': merchants_on(card), 'brand_parts': brand_parts(card), 'mcc_map': mcc_map[card['list']]})
 
 
 @app.route('/api/merchants/all')
 def api_get_all_merchants():
     """
-    Return all merchants (both approved in DB and pending in admin approvals)
-    for the searchable merchant directory and modification system.
+    Return all approved merchants for the searchable merchant directory and modification system.
+    New names wait for an admin before anyone sees them, because they come from people's statements.
     """
     try:
         from config import merchants_collection, admin_collection
@@ -327,30 +386,15 @@ def api_get_all_merchants():
                         "updated_at": doc.get("updated_at")
                     }
         
-        # 3. Pending approvals
+        # 3. Changes to them that are waiting for approval
         if admin_collection is not None:
             for doc in admin_collection.find({"status": "pending", "list": merchant_list}):
-                name = doc.get("merchant_name", "").strip()
-                mode = doc.get("mode", "").strip().upper()
-                action_type = doc.get("action_type", "new")
-                if name:
-                    key = name.lower()
-                    if key in merchants_dict:
-                        # Existing approved merchant with a pending modification
-                        merchants_dict[key]["pending_mode"] = mode
-                        merchants_dict[key]["has_pending_update"] = True
-                    else:
-                        # Brand new merchant pending initial approval
-                        merchants_dict[key] = {
-                            "name": name,
-                            "mode": mode,
-                            "status": "pending",
-                            "action_type": action_type,
-                            "submitted_at": doc.get("submitted_at")
-                        }
+                key = doc.get("merchant_name", "").strip().lower()
+                if key in merchants_dict:
+                    merchants_dict[key]["has_pending_update"] = True
 
         # 4. The brand each name belongs to, and what any other name of that brand has in it
-        parts = {row['Merchant Name']: row['Brand'] for row in names_for(card) if not row['Seen on']}
+        parts = brand_parts(card)
         for key, merchant in merchants_dict.items():
             merchant['mcc'] = mcc_map[merchant_list].get(key, [])
             if brand := resolve_mode_from_csv(merchant['name'], None, parts):
@@ -691,8 +735,8 @@ def save_merchant_changes():
         changes = data.get('changes') if isinstance(data, dict) else None
         if not isinstance(changes, list) or len(changes) > MAX_CHANGES_PER_REQUEST:
             return jsonify({'error': 'Invalid request'}), 400
-        user_ip = request.remote_addr
         card = chosen_card(data.get('card'))
+        known_names = {*merchants_on(card), *card.get('brands', {})}
         
         # Anyone can call this, so only accept changes that make sense
         valid_changes = []
@@ -705,10 +749,15 @@ def save_merchant_changes():
             mcc = str(change.get('mcc') or '').strip()
             if mcc and mcc not in MCC_CODES:
                 continue
+            # Hints for the admin, from the Contribute page: the listed merchant it looks like, and how the sender knew the rate
+            hints = {'like': change.get('like'), 'rate_from': change.get('rate_from')}
+            hints = {key: value for key, value in hints.items() if isinstance(value, str) and value in (known_names if key == 'like' else RATE_SOURCES)}
             if is_usable_pattern(merchant_name) and len(merchant_name) <= MAX_MERCHANT_NAME_LENGTH and mode in card['rates']:
-                valid_changes.append((merchant_name, mode, action_type, user_ip, mcc, card['list']))
+                valid_changes.append((merchant_name, mode, action_type, mcc, card['list'], hints))
         if not valid_changes:
             return jsonify({'error': 'No valid merchant changes to save'}), 400
+        if count_suggestions_since(datetime.utcnow() - timedelta(days=1)) + len(valid_changes) > MAX_SUGGESTIONS_PER_DAY:
+            return jsonify({'error': 'This site has had all the suggestions it takes in a day. Please try again tomorrow.'}), 429
         
         saved_count = sum(save_merchant_for_approval(*change) for change in valid_changes)
         if saved_count == 0:
@@ -773,6 +822,9 @@ def admin_dashboard():
             'kind': 'update' if doc.get('action_type') == 'update' else 'new',
             'mcc': mcc,
             'covers': MCC_CODES[mcc][0] if mcc in MCC_CODES else '',
+            'like': doc.get('like', ''),
+            'rate_from': doc.get('rate_from', ''),
+            'times': 1 + doc.get('sent_again', 0),
             'by': doc.get('submitted_by') or '',
             'at': f'{sent:%Y-%m-%dT%H:%M:%S}Z' if isinstance(sent, datetime) else '',  # saved in UTC
         })

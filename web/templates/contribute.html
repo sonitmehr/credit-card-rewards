@@ -1,0 +1,99 @@
+{% extends 'base.html' %}
+{% import 'parts.html' as parts with context %}
+
+{% block title %}Contribute to the Cashback Tracker{% endblock %}
+{% block description %}Share the merchant names on your credit card statement, so others can see what a purchase will earn. Your browser reads the PDF, so the statement never leaves your device.{% endblock %}
+{% block view %}start{% endblock %}
+{% block preview %}{{ parts.preview_tags(full_url(url_for('contribute')), self.title(), self.description()) }}{% endblock %}
+{% block nav %}{{ parts.nav(cards, current='contribute') }}{% endblock %}
+
+{% block body %}
+<main>
+    <section class="view" id="startView">
+        <div class="card hero hero--short">
+            <canvas class="engraving" id="heroEngraving" data-text="{{ counts.values()|sum }}" aria-hidden="true"></canvas>
+            <div class="hero__number" data-engraving-box></div>
+            <div class="hero__main">
+                <div class="hardware" aria-hidden="true"><svg class="chip"><use href="#chip"/></svg><svg class="contactless"><use href="#contactless"/></svg></div>
+                <h1>Share your merchants, not your statement</h1>
+                <p class="hero__lead">Help others see what a purchase will earn. Your browser finds the merchant names our lists don't have, and you pick which ones to send.</p>
+                {{ parts.statement_form('Find new merchants') }}
+                <p class="hero__note" id="readiness" role="status">Getting ready…</p>
+            </div>
+            <dl class="print">
+                {% for choice in cards %}
+                <div><dt>{{ choice.short }}</dt><dd>{{ counts[choice.id] }} names</dd></div>
+                {% endfor %}
+            </dl>
+        </div>
+
+        <div class="promises">
+            <h2>Your statement stays with you</h2>
+            <dl>
+                <div><dt>Nothing is uploaded</dt><dd>Your browser opens the PDF. The file, its password, your name, amounts and dates never leave this device, and closing the page clears them.</dd></div>
+                <div><dt>You can check that</dt><dd>When it says “Ready” under the form, turn off your internet, then open your statement. It still works, because reading it sends nothing. The <a href="https://github.com/sonitmehr/credit-card-rewards" target="_blank" rel="noopener">code</a> is public too.</dd></div>
+                <div><dt>You choose what to share</dt><dd>You see every name and rate before anything is sent. Names that could be personal, such as a doctor or a small local shop, start unticked.</dd></div>
+                <div><dt>We don't ask who you are</dt><dd>There's no sign-up, and your network address isn't saved with the names. An admin checks each one before anyone else sees it.</dd></div>
+            </dl>
+        </div>
+    </section>
+
+    <!-- After a statement is opened, and after the names are sent -->
+    <section class="view results" id="resultsView" hidden>
+        <div class="summary">
+            <div class="card mini">
+                <canvas class="engraving" id="resultEngraving" aria-hidden="true"></canvas>
+                <div class="hardware" aria-hidden="true"><svg class="chip"><use href="#chip"/></svg><svg class="contactless"><use href="#contactless"/></svg><span id="countLabel"></span></div>
+                <div class="mini__number" data-engraving-box></div>
+                <dl class="print">
+                    <div><dt>Card</dt><dd id="cardName"></dd></div>
+                    <div><dt>Already listed</dt><dd id="listedCount"></dd></div>
+                </dl>
+            </div>
+            <div class="summary__text">
+                <h1 id="title" tabindex="-1"></h1>
+                <p class="summary__detail" id="detail"></p>
+                <div class="actions">
+                    <button class="button button--quiet" type="button" id="startOver">Open another statement</button>
+                    <a class="link" id="listLink"></a>
+                </div>
+            </div>
+        </div>
+
+        <div id="picking">
+            <table class="table finds">
+                <thead><tr><th><span class="hidden-input">Send</span></th><th>Name to send</th><th>What it earned</th></tr></thead>
+                <tbody id="findsBody"></tbody>
+            </table>
+            <details class="exactly">
+                <summary>See exactly what's sent</summary>
+                <p class="prose">This is the whole message. The site adds the time it arrives, and nothing about you.</p>
+                <pre id="message" tabindex="0"></pre>
+            </details>
+            <div class="sharebar">
+                <p role="status"><strong id="sendCount"></strong> <span id="sendHint"></span></p>
+                <button class="button button--small" type="button" id="sendBtn">Send for review</button>
+            </div>
+        </div>
+    </section>
+</main>
+
+{{ parts.footer() }}
+
+<dialog class="dialog" id="cardDialog" aria-labelledby="cardTitle">
+    <h2 id="cardTitle">Which card is this statement for?</h2>
+    <p class="prose">It doesn't say, and each card has its own list.</p>
+    <div class="choices" id="cardChoices"></div>
+    <button class="link" type="button" data-close>Another card</button>
+</dialog>
+{% endblock %}
+
+{% block scripts %}
+<script nonce="{{ g.nonce }}">
+    const CARDS = {{ rules|tojson }};
+    const PDF_READER = {{ {'main': asset('pdfjs/pdf.min.mjs'), 'worker': asset('pdfjs/pdf.worker.min.mjs')}|tojson }};
+</script>
+{% for script in ['engraving.js', 'form.js', 'merchants.js', 'statements.js', 'contribute.js'] %}
+<script src="{{ asset(script) }}"></script>
+{% endfor %}
+{% endblock %}

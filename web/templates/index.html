@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% import 'parts.html' as parts with context %}
 {% macro rupees(amount) %}₹{{ '{:,}'.format(amount) }}{% endmacro %}
 {% macro listed(names) %}{{ names[:-1]|join(', ') }} and {{ names[-1] }}{% endmacro %}
 {% macro code_groups(groups) %}
@@ -14,68 +15,33 @@
 
 {% block view %}start{% endblock %}
 
-{% block preview %}{% if site_url %}
-    {%- set page_url = full_url(url_for('index', card_id=card.id)).rstrip('/') %}
-
-    <!-- What other sites show when someone shares a link -->
-    <link rel="canonical" href="{{ page_url }}">
-    <meta property="og:type" content="website">
-    <meta property="og:url" content="{{ page_url }}">
-    <meta property="og:title" content="{{ self.title() }}">
-    <meta property="og:description" content="{{ self.description() }}">
-    {%- if card.id == main_card.id %}
+{% block preview %}
+    {{- parts.preview_tags(full_url(url_for('index', card_id=card.id)).rstrip('/'), self.title(), self.description()) }}
+    {%- if site_url and card.id == main_card.id %}
     <meta property="og:image" content="{{ full_url(asset('preview.png')) }}">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
     <meta property="og:image:alt" content="Did you get all your cashback? A violet card with 5% engraved in yellow lines.">
     <meta name="twitter:card" content="summary_large_image">
     {%- endif %}
-{%- endif %}{% endblock %}
+{%- endblock %}
 
 {% block home %}#statement{% endblock %}
 
-{% block nav %}
-<nav class="cards" aria-label="Card">
-    {% for choice in cards %}
-    <a {% if choice.id == card.id %}aria-current="page"{% else %}href="{{ url_for('index', card_id=choice.id) }}"{% endif %} data-card="{{ choice.id }}" style="--card: {{ choice.color }}">
-        <svg viewBox="0 0 30 22" aria-hidden="true"><rect width="30" height="22" rx="4.5"/><path d="M4 17 26 9.8M4 12.4 26 5.2"/></svg>
-        {{ choice.short }}
-    </a>
-    {% endfor %}
-</nav>
-<nav class="tabs" aria-label="Main">
-    <a href="#statement" data-tab="statement">Statement</a>
-    <a href="#lookup" data-tab="lookup">Merchants{% if card.excluded %} <span class="wide">and MCCs</span>{% endif %}</a>
-</nav>
-{% endblock %}
+{% block nav %}{{ parts.nav(cards, card) }}{% endblock %}
 
 {% block body %}
 <main>
     <!-- Before a statement is opened: the whole first screen is the card -->
     <section class="view" id="startView">
-        <div class="card hero">
+        <div class="card hero{{ ' hero--short' if card.id == main_card.id }}">
             <canvas class="engraving" id="heroEngraving" data-text="{{ card.best }}%" aria-hidden="true"></canvas>
             <div class="hero__number" data-engraving-box></div>
             <div class="hero__main">
                 <div class="hardware" aria-hidden="true"><svg class="chip"><use href="#chip"/></svg><svg class="contactless"><use href="#contactless"/></svg></div>
                 <h1>Did you get all your cashback?</h1>
                 <p class="hero__lead">Upload your {{ card.name }} statement to see what each purchase should have earned{% if merchant_count > 20 %}, checked against {{ merchant_count }} merchant{{ ' names' if card.brands else 's' }}{% endif %}.</p>
-                <form class="slip" id="uploadForm" novalidate>
-                    <input class="hidden-input" type="file" id="fileInput" accept=".pdf,application/pdf">
-                    <label class="drop" id="uploadArea" for="fileInput">
-                        <svg class="icon" aria-hidden="true"><use id="dropIcon" href="#icon-file"/></svg>
-                        <span><strong id="dropTitle">Drop your statement PDF here</strong><span id="dropHint">or choose a file, up to 16 MB</span></span>
-                    </label>
-                    <div class="field">
-                        <label for="passwordInput">PDF password</label>
-                        <div class="with-button">
-                            <input type="password" id="passwordInput" autocomplete="off" spellcheck="false">
-                            <button class="link" type="button" id="showPassword" aria-pressed="false">Show</button>
-                        </div>
-                    </div>
-                    <p class="problem" id="uploadError" role="alert" hidden></p>
-                    <button class="button" id="parseBtn" type="submit">Check my cashback</button>
-                </form>
+                {{ parts.statement_form('Check my cashback') }}
                 <p class="hero__note">Read in memory, never saved. <button class="link" type="button" id="openSaved">Open a check you saved</button></p>
                 <input type="file" id="jsonFileInput" accept=".json,application/json" hidden>
             </div>
@@ -86,6 +52,15 @@
                 <div><dt>Most per statement</dt><dd>{% for limit in card.limits %}{{ rupees(on_day(limit.most)) }} {{ limit.name }}{{ '' if loop.last else ' + ' }}{% endfor %}</dd></div>
             </dl>
         </div>
+        {% if card.id == main_card.id %}
+        <aside class="promo">
+            <div>
+                <h2>See your cashback before you pay</h2>
+                <p>Our browser extension shows it on your bank's OTP page, while you can still switch cards.</p>
+            </div>
+            <a class="button button--quiet" href="{{ url_for('extension') }}">Try our extension</a>
+        </aside>
+        {% endif %}
     </section>
 
     <!-- After a statement is opened -->
@@ -153,6 +128,9 @@
                     <input type="search" id="searchInput" placeholder="{{ card.search }}" aria-label="{{ 'Merchant, kind of shop or MCC' if card.excluded else 'Merchant' }}" autocomplete="off" spellcheck="false">
                 </label>
                 <p class="band__answer" id="answer" role="status"></p>
+                {% if card.id == main_card.id %}
+                <p class="band__more"><a href="{{ url_for('extension') }}">Try our extension</a> to see this on your bank's OTP page.</p>
+                {% endif %}
             </div>
         </div>
 
@@ -200,10 +178,7 @@
     </section>
 </main>
 
-<footer class="foot">
-    <p>An independent tool, not affiliated with any bank or brand named here. Merchant details come from cardholders, so treat them as a guide.</p>
-    <a href="{{ url_for('admin_login') }}">Admin</a>
-</footer>
+{{ parts.footer() }}
 
 <!-- Suggest a new merchant, or a change to one -->
 <dialog class="dialog" id="suggestDialog" aria-labelledby="suggestTitle">
@@ -250,6 +225,7 @@
     const CARD = {{ card|tojson }};
     const MCC_CODES_URL = {{ asset('data/mcc-codes.json')|tojson }};
 </script>
-<script src="{{ asset('engraving.js') }}"></script>
-<script src="{{ asset('app.js') }}"></script>
+{% for script in ['engraving.js', 'form.js', 'merchants.js', 'statements.js', 'app.js'] %}
+<script src="{{ asset(script) }}"></script>
+{% endfor %}
 {% endblock %}

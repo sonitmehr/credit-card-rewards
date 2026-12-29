@@ -1,0 +1,52 @@
+{% extends 'base.html' %}
+{% import 'parts.html' as parts with context %}
+
+{% block title %}Privacy policy for Cashback check{% endblock %}
+{% block description %}What the Cashback check browser extension reads, what it keeps, and what it sends: nothing.{% endblock %}
+{% block view %}extension{% endblock %}
+{% block preview %}{{ parts.preview_tags(full_url(url_for('extension_privacy')), self.title(), self.description()) }}{% endblock %}
+{% block nav %}{{ parts.nav(cards) }}{% endblock %}
+
+{% block body %}
+<main>
+    <div class="card band">
+        <canvas class="engraving" data-text="0" aria-hidden="true"></canvas>
+        <div class="band__number" data-engraving-box></div>
+        <div class="band__main">
+            <h1>Privacy policy for Cashback check</h1>
+            <p class="band__answer">The extension sends nothing to us or to anyone else. It has no accounts, no ads and no tracking.</p>
+        </div>
+    </div>
+
+    <section class="promises">
+        <div>
+            <h2>What happens to your data</h2>
+            <p class="promises__intro">Last changed on 29 December 2026</p>
+        </div>
+        <dl>
+            <div><dt>What it reads</dt><dd>
+                <p>On your bank's OTP page, it reads the text you can see, to find the merchant's name and the last four digits of your card. In its own search field, it reads the merchant name you type.</p>
+                <p>It doesn't read what you type into your bank's page, such as the OTP.</p>
+            </dd></div>
+            <div><dt>What it keeps</dt><dd>
+                <p>The last four digits of the cards you say are your {{ main_card.name }}, and of those you say aren't. That's how it stays quiet for your other cards.</p>
+                <p>Your browser stores them on your computer only. To delete them, click “Forget it” in the window behind the extension's icon, or remove the extension. Nothing else is kept.</p>
+            </dd></div>
+            <div><dt>What it sends</dt><dd>
+                <p>Nothing. The merchant list comes with the extension, so it never has to contact a website. Its links to this site and to GitHub only open if you click them.</p>
+                <p>If you report a problem, you choose what to paste into the report.</p>
+            </dd></div>
+            <div><dt>Where it runs</dt><dd>Only on pages at wibmo.com, the company that runs {{ main_card.bank }}'s OTP pages, and in Amazon's own OTP window at in.3ds.websdk.amazon.dev.</dd></div>
+            <div><dt>What it's used for</dt><dd>Only to show you the cashback. Nobody sells your data, passes it on, or uses it for ads or to judge your credit. The extension follows the Chrome Web Store's User Data Policy, including its Limited Use requirements.</dd></div>
+            <div><dt>Changes and questions</dt><dd>If this changes, you'll read it here before the extension is updated. To ask something, open an issue on <a href="https://github.com/sonitmehr/credit-card-rewards/issues" target="_blank" rel="noopener">GitHub</a>.</dd></div>
+        </dl>
+    </section>
+</main>
+
+{{ parts.footer() }}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ asset('engraving.js') }}"></script>
+<script>new Engraving(document.querySelector('.engraving'));</script>
+{% endblock %}

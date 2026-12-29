@@ -3,7 +3,7 @@
 Sync Excel Merchants Script
 Reads the community's merchant sheet and submits diffs (new merchants and mode
 updates) to MongoDB for Admin Approval.
-The weekly GitHub Actions job gives it the live Google Sheet. Run locally, it
+The daily GitHub Actions job gives it the live Google Sheet. Run locally, it
 reads the copy in this folder, 'SBI Cashback Card & PhonePe Purple_Black.xlsx'.
 """
 
@@ -197,7 +197,7 @@ def sync_with_mongodb(excel_merchants):
         if p_name and p_mode:
             pending_approvals.setdefault(p_name.lower(), set()).add(p_mode)
 
-    # Changes an admin already rejected, so they are not proposed again every week
+    # Changes an admin already rejected, so they are not proposed again every day
     rejected = {
         (doc.get("merchant_name", "").strip().lower(), doc.get("mode", "").strip().upper())
         for doc in admin_col.find({"status": "rejected", "list": None})

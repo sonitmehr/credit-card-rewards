@@ -1,9 +1,9 @@
-name: Weekly Excel Merchants Sync
+name: Daily Sheet Sync and Mail
 
 on:
-  # Run once every Monday at 06:00 UTC (11:30 AM IST)
+  # Run every day at 06:00 UTC (11:30 AM IST). It ran on Mondays until December 2026: '0 6 * * 1'
   schedule:
-    - cron: '0 6 * * 1'
+    - cron: '0 6 * * *'
   # Allow manual trigger at any time from GitHub Actions UI
   workflow_dispatch:
 
@@ -41,3 +41,15 @@ jobs:
           DATABASE_NAME: ${{ secrets.DATABASE_NAME || 'sbi_cashback_tracking' }}
         run: |
           python sync_excel_merchants.py
+
+      # Also after a failed sync, because visitors may have sent suggestions. Sends nothing if there's nothing new.
+      - name: ✉️ Mail New Suggestions to the Admin
+        if: ${{ !cancelled() }}
+        env:
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          DATABASE_NAME: ${{ secrets.DATABASE_NAME || 'sbi_cashback_tracking' }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+        run: |
+          python notify_admin.py
